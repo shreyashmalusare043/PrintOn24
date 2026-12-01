@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   getApmPagePrice,
   getApmPrintModeEligibility,
+  getShopPaymentMethodAccess,
   getShopServiceModeAccess,
   isBackToBackRestrictedByPageCount,
   isServiceModePrintSettingEligible
@@ -51,6 +52,21 @@ describe('shop APM mode', () => {
     }).showModeSelector).toBe(false);
   });
 
+  it('allows online payment for APM while preserving payment settings for other shops', () => {
+    expect(getShopPaymentMethodAccess('counter', true)).toEqual({
+      allowsCounter: false,
+      allowsOnline: true
+    });
+    expect(getShopPaymentMethodAccess('counter', false)).toEqual({
+      allowsCounter: true,
+      allowsOnline: false
+    });
+    expect(getShopPaymentMethodAccess('both', false)).toEqual({
+      allowsCounter: true,
+      allowsOnline: true
+    });
+  });
+
   it('enables only the machine types granted by Super Admin', () => {
     expect(getApmPrintModeEligibility(['bw_duplex'])).toEqual({
       'Black & White': {
@@ -60,6 +76,17 @@ describe('shop APM mode', () => {
       Color: {
         'Single Side': false,
         'Back to Back': false
+      }
+    });
+
+    expect(getApmPrintModeEligibility(['color_duplex'])).toEqual({
+      'Black & White': {
+        'Single Side': false,
+        'Back to Back': false
+      },
+      Color: {
+        'Single Side': false,
+        'Back to Back': true
       }
     });
 
@@ -116,6 +143,30 @@ describe('shop APM mode', () => {
 
     expect(getApmPagePrice(machineTypes, pagePrices, 'Black & White', 'Back to Back')).toBe(1);
     expect(getApmPagePrice(machineTypes, pagePrices, 'Black & White', 'Single Side')).toBeNull();
+    expect(getApmPagePrice(
+      ['color_duplex'],
+      { color_duplex: 3.25 },
+      'Color',
+      'Back to Back'
+    )).toBe(3.25);
+    expect(getApmPagePrice(
+      ['bw_color_single_side'],
+      { bw_single_side: 7, color_single_side: 3 },
+      'Black & White',
+      'Single Side'
+    )).toBe(7);
+    expect(getApmPagePrice(
+      ['bw_color_single_side'],
+      { bw_single_side: 7, color_single_side: 3 },
+      'Color',
+      'Single Side'
+    )).toBe(3);
+    expect(getApmPagePrice(
+      ['bw_color_single_side'],
+      { bw_color_single_side: 4 },
+      'Black & White',
+      'Single Side'
+    )).toBe(4);
     expect(getApmPagePrice(machineTypes, undefined, 'Black & White', 'Back to Back')).toBeNull();
     expect(getApmPagePrice(
       ['bw_single_side'],

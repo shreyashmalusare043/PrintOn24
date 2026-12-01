@@ -25,6 +25,7 @@ import {
   createDatabaseOrder,
   fetchGuestProfileImage,
   fetchShopByTerminalCode,
+  getShopApmSettings,
   getOrCreateUserProfile,
   getPrintShops,
   getShopPrintPricing,
@@ -373,6 +374,7 @@ interface PrintPerfectContextType {
   selectEnterprise: (enterpriseId: string) => void;
   resetEnterpriseSelection: () => void;
   clearUploadSession: () => void;
+  restoreOrderForCheckout: (orderId: string) => boolean;
   memberships: MembershipPlan[];
   activeMembership: MembershipPlan | undefined;
   activeMemberships: MembershipPlan[];
@@ -422,8 +424,11 @@ interface PrintPerfectContextType {
     orderId?: string,
     paymentPending?: boolean
   ) => PrintOrder;
-  confirmOrderPayment: (orderId: string, paymentDetail: string, txnid: string) => PrintOrder | null;
-  waitForOrderSync: (orderId: string) => Promise<void>;
+  confirmOrderPayment: (
+    orderId: string,
+    paymentDetail: string,
+    txnid: string
+  ) => Promise<{ order: PrintOrder; persisted: boolean } | null>;
   notifications: AppNotification[];
   unreadNotifCount: number;
   markNotificationAsRead: (id: string) => void;
@@ -920,6 +925,21 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
               : enterprise
           )
         );
+      });
+
+    getShopApmSettings(selectedEnterpriseId)
+      .then(apmSettings => {
+        if (!isCurrent) return;
+        setEnterprises(current =>
+          current.map(enterprise =>
+            enterprise.id === selectedEnterpriseId
+              ? { ...enterprise, ...apmSettings }
+              : enterprise
+          )
+        );
+      })
+      .catch(error => {
+        console.error('Failed to refresh selected shop APM settings:', error);
       });
 
     return () => {
@@ -1915,7 +1935,7 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const apmPagePrices = selectedEnterprise.apmPagePrices;
     const hasShopPricing = pricing.isConfigured && pricing.shopId === selectedEnterprise.id;
     const hasApmPricing = isApmServiceMode &&
-      (hasShopPricing || (['Black & White', 'Color'] as const).some(printType =>
+      (['Black & White', 'Color'] as const).some(printType =>
         (['Single Side', 'Back to Back'] as const).some(sides =>
           getApmPagePrice(
             selectedEnterprise.apmMachineTypes,
@@ -1924,7 +1944,7 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
             sides
           ) !== null
         )
-      ));
+      );
     if (!isApmServiceMode && !hasShopPricing) {
       return invalidPrice(`Pricing for ${selectedEnterprise.name} is not available yet.`);
     }
@@ -1976,15 +1996,14 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
           )
         : isPrintModeEligible(pricing, paperSize, printType, sides);
     const resolvePageRate = (printType: string, sides: string): number | null => {
-      const apmFallbackRate = isApmServiceMode
-        ? getApmPagePrice(
+      if (isApmServiceMode) {
+        return getApmPagePrice(
           selectedEnterprise.apmMachineTypes,
           apmPagePrices,
           printType,
           sides
-        )
-        : null;
-      if (isApmServiceMode && !hasShopPricing) return apmFallbackRate;
+        );
+      }
 
       const isBW = printType === 'Black & White' || printType === 'B&W';
       const isCostone = printType === 'Costone';
@@ -2022,22 +2041,22 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
           : doubleSide ? sizeRates.colorDouble : sizeRates.colorSingle);
       const baseRate = configuredRate ?? getDynamicRate(sizeDynamicType);
       if (baseRate === undefined || !Number.isFinite(baseRate) || baseRate < 0) {
-        return apmFallbackRate;
+        return null;
       }
 
       const needsBondRate = selectedPageSize === 'Bond' || cfg.paperType === 'Bond Paper';
       const needsGlossyRate = selectedPageSize === 'Glossy' || cfg.paperType === 'Glossy';
       if (needsBondRate) {
         return pricing.bondPaperRate === undefined
-          ? apmFallbackRate
+          ? null
           : baseRate + pricing.bondPaperRate;
       }
       if (needsGlossyRate) {
         return pricing.glossyPaperRate === undefined
-          ? apmFallbackRate
+          ? null
           : baseRate + pricing.glossyPaperRate;
       }
-      if (cfg.paperType !== 'Normal') return apmFallbackRate;
+      if (cfg.paperType !== 'Normal') return null;
       return baseRate;
     };
 
@@ -2045,13 +2064,13 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const sides = cfg.sides || 'Single Side';
     const isBackToBackPrint = isBackToBack(sides);
     const isBlackAndWhite = printType === 'Black & White' || printType === 'B&W';
-    const pricingMode = isApmServiceMode && !hasShopPricing
+    const pricingMode = isApmServiceMode
       ? 'page'
       : isBlackAndWhite
       ? pricing.bwPricingMode
       : pricing.colorPricingMode;
     const shortDocumentRate = (type: string, regularRate: number) => {
-      if (isApmServiceMode && !hasShopPricing) return regularRate;
+      if (isApmServiceMode) return regularRate;
       const limit = pricing.shortPageLimit ?? 0;
       if (limit <= 0 || totalOrderPages > limit) return regularRate;
       const isBW = type === 'Black & White' || type === 'B&W';
@@ -2276,9 +2295,30 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [orders, user]);
 
   const [activeReceiptOrder, setActiveReceiptOrder] = useState<PrintOrder | null>(null);
-  const pendingOrderSyncs = useRef(new Map<string, Promise<void>>());
 
-  const confirmOrderPayment = (orderId: string, paymentDetail: string, txnid: string): PrintOrder | null => {
+  const restoreOrderForCheckout = (orderId: string): boolean => {
+    const order = orders.find(item => item.id === orderId);
+    if (!order) return false;
+
+    const restoredDocs = (order.documents?.length ? order.documents : [order.document]).map(doc => ({
+      ...doc,
+      printConfig: { ...order.config, ...doc.printConfig }
+    }));
+    const activeDoc =
+      restoredDocs.find(doc => doc.id === order.document.id) || restoredDocs[0];
+
+    selectEnterprise(order.enterpriseId);
+    setUploadedDocs(restoredDocs);
+    setCurrentDoc(activeDoc);
+    setPrintConfig(activeDoc.printConfig);
+    return true;
+  };
+
+  const confirmOrderPayment = async (
+    orderId: string,
+    paymentDetail: string,
+    txnid: string
+  ): Promise<{ order: PrintOrder; persisted: boolean } | null> => {
     const pendingOrder = orders.find(order => order.id === orderId);
     if (!pendingOrder) return null;
 
@@ -2289,28 +2329,29 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
     setOrders(current => current.map(order => order.id === orderId ? confirmedOrder : order));
     setActiveReceiptOrder(confirmedOrder);
-    void supabase
-      .from('print_orders')
-      .update({
-        payment_method: 'PayU Online',
-        payment_status: 'PAID',
-        order_status: 'Queued',
-        payu_txnid: txnid
-      })
-      .eq('id', orderId)
-      .then(({ error }) => {
-        if (error) console.error('Unable to sync confirmed PayU order:', error);
-      });
-    return confirmedOrder;
-  };
-
-  const waitForOrderSync = async (orderId: string): Promise<void> => {
-    const sync = pendingOrderSyncs.current.get(orderId);
-    if (!sync) throw new Error('The pending print order was not saved before payment.');
     try {
-      await sync;
-    } finally {
-      pendingOrderSyncs.current.delete(orderId);
+      const persisted = await createDatabaseOrder(confirmedOrder);
+      if (!persisted) {
+        console.error('PayU succeeded but the order could not be inserted into print_orders:', orderId);
+        return { order: confirmedOrder, persisted: false };
+      }
+
+      const { error } = await supabase
+        .from('print_orders')
+        .update({
+          payment_method: 'PayU Online',
+          payment_status: 'paid',
+          order_status: 'Queued',
+          payu_txnid: txnid
+        })
+        .eq('id', orderId);
+      if (error) {
+        console.error('Unable to save the PayU transaction ID on the confirmed order:', error);
+      }
+      return { order: confirmedOrder, persisted: true };
+    } catch (error) {
+      console.error('PayU succeeded but order persistence failed:', error);
+      return { order: confirmedOrder, persisted: false };
     }
   };
 
@@ -2327,7 +2368,9 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
       throw new Error(calc.error || 'Shop pricing is unavailable.');
     }
     const tokenNum = `TK-${Math.floor(100 + Math.random() * 900)}`;
-    const randomBarcode = `${Math.floor(1000000000 + Math.random() * 9000000000)}-${selectedEnterprise.shortCode}`;
+    const randomBarcode = printConfig.serviceMode === 'Self-Service'
+      ? `${Math.floor(1000000000 + Math.random() * 9000000000)}-${selectedEnterprise.shortCode}`
+      : '';
     const invoiceId = `INV-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
 
     const uniqueTimestamp = Date.now().toString().slice(-4);
@@ -2375,7 +2418,8 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     newOrder.documents = allDocs.map(d => ({
       ...d,
-      printConfig: (d.id === currentDoc?.id ? printConfig : d.printConfig) || printConfig
+      printConfig: (d.id === currentDoc?.id ? printConfig : d.printConfig) || printConfig,
+      priceCalc: getDocPrice(d)
     }));
 
     const updated = [newOrder, ...orders];
@@ -2400,8 +2444,9 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setCurrentDoc(null);
     resetPrintConfig();
 
-    // Persist Print Order in Supabase backend so Shopkeeper Panel can fetch and print on arrival
-    try {
+    // Online orders are kept locally until PayU confirms payment.
+    if (!paymentPending) {
+      try {
       const documentsConfigPayload = allDocs.map(d => {
         const docCfg = (d.id === currentDoc?.id ? printConfig : d.printConfig) || printConfig;
         let printSegments: Array<{ segmentNumber: number; fromPage?: number; toPage?: number; selectedPages?: number[]; pageCount?: number; printType: string; sides: string }> = [];
@@ -2470,6 +2515,7 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
         user_id: user.id,
         shop_id: selectedEnterprise.id,
         shop_name: selectedEnterprise.name,
+        service_mode: newOrder.config.serviceMode || 'Counter',
         token_number: tokenNum,
         document_name: allDocs.length > 1
           ? `${allDocs.length} Documents (${allDocs.map(d => d.fileName).join(', ')})`
@@ -2509,11 +2555,7 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
           }
         })
       );
-      if (paymentPending) {
-        pendingOrderSyncs.current.set(newOrder.id, orderSync);
-      } else {
-        void orderSync.catch(error => console.warn('Supabase print_orders sync warning:', error));
-      }
+      void orderSync.catch(error => console.warn('Supabase print_orders sync warning:', error));
 
       // Persist all documents in Supabase uploaded_documents one by one with order_id, shop_id & independent print_config
       allDocs.forEach(async (doc) => {
@@ -2555,8 +2597,9 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
           console.warn('Document record save notice:', e);
         }
       });
-    } catch (e) {
-      console.warn('Supabase print_orders sync skipped:', e);
+      } catch (e) {
+        console.warn('Supabase print_orders sync skipped:', e);
+      }
     }
 
     // Direct progression: Queued -> Completed directly once printed
@@ -3689,6 +3732,7 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
         selectEnterprise,
         resetEnterpriseSelection,
         clearUploadSession,
+        restoreOrderForCheckout,
         memberships,
         activeMembership,
         activeMemberships,
@@ -3720,7 +3764,6 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setActiveReceiptOrder,
         createOrder,
         confirmOrderPayment,
-        waitForOrderSync,
         notifications,
         unreadNotifCount,
         markNotificationAsRead,

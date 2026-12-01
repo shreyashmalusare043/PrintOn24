@@ -23,6 +23,7 @@ import {
   recordCounterPaymentViaEdge,
   type ShopPrinterInfo
 } from '../../services/api';
+import { getShopPaymentMethodAccess } from '../../lib/shopApmMode';
 import type { PaymentMethod, PrintOrder } from '../../types/printperfect';
 
 interface CheckoutViewProps {
@@ -44,7 +45,6 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     priceCalc,
     activeMembership,
     createOrder,
-    waitForOrderSync,
     isDocConfigValid,
     user
   } = usePrintPerfect();
@@ -53,9 +53,10 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
   const [isLoadingPaymentConfig, setIsLoadingPaymentConfig] = useState<boolean>(true);
   const [shopPaymentConfig, setShopPaymentConfig] = useState<string>('counter');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Pay on Counter');
-  const isApmOnlyShop =
+  const isSelfServiceApmCheckout =
     selectedEnterprise.apmEnabled === true &&
-    selectedEnterprise.softwareServiceEnabled === false;
+    (selectedEnterprise.softwareServiceEnabled === false ||
+      printConfig.serviceMode === 'Self-Service');
 
   const [shopPrintersList, setShopPrintersList] = useState<ShopPrinterInfo[]>([]);
   const [capabilityWarning, setCapabilityWarning] = useState<string | null>(null);
@@ -74,7 +75,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
           .maybeSingle();
 
         if (!isMounted) return;
-        const cfg = isApmOnlyShop
+        const cfg = isSelfServiceApmCheckout
           ? 'payu'
           : data?.payment_method_config || selectedEnterprise.paymentMethodConfig || 'counter';
         setShopPaymentConfig(cfg);
@@ -87,7 +88,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         }
       } catch {
         if (!isMounted) return;
-        const fallback = isApmOnlyShop
+        const fallback = isSelfServiceApmCheckout
           ? 'payu'
           : selectedEnterprise.paymentMethodConfig || 'counter';
         setShopPaymentConfig(fallback);
@@ -140,10 +141,12 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [selectedEnterprise.id, isApmOnlyShop, uploadedDocs, printConfig]);
+  }, [selectedEnterprise.id, isSelfServiceApmCheckout, uploadedDocs, printConfig]);
 
-  const allowsCounter = shopPaymentConfig === 'both' || shopPaymentConfig === 'counter';
-  const allowsOnline = shopPaymentConfig === 'both' || shopPaymentConfig === 'razorpay' || shopPaymentConfig === 'payu';
+  const { allowsCounter, allowsOnline } = getShopPaymentMethodAccess(
+    shopPaymentConfig,
+    isSelfServiceApmCheckout
+  );
   const [isProcessing, setIsProcessing] = useState(false);
   const goForPrintButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -184,7 +187,6 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     if (paymentMethod === 'PayU') {
       setIsProcessing(true);
       try {
-        toast.info('Connecting to PayU Split Settlement Gateway...');
         const orderId = `ord_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
         const payuRes = await createPayUPaymentViaEdge({
           amount: priceCalc.grandTotal,
@@ -232,7 +234,6 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         });
 
         createOrder('PayU', 'Payment pending', undefined, orderId, true);
-        await waitForOrderSync(orderId);
         document.body.appendChild(form);
         form.submit();
         form.remove();
@@ -241,8 +242,8 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         console.error('PayU initialization error:', err);
         toast.error(
           err instanceof Error
-            ? `Unable to initialize PayU payment: ${err.message}`
-            : 'PayU Gateway connection error. Please try again.'
+            ? `Unable to initialize online payment: ${err.message}`
+            : 'Online payment connection error. Please try again.'
         );
       }
       return;
@@ -427,7 +428,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
           </div>
         ) : (
           <div key="loaded-payment-methods" className="space-y-2.5">
-            {/* Option 1: PayU Online Payment (Shown ONLY if allowed by shopkeeper settings) */}
+            {/* Online payment option */}
             {allowsOnline && (
               <div
                 onClick={() => setPaymentMethod('PayU')}
@@ -444,7 +445,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
                     </div>
                     <div>
                       <div className="flex items-center gap-1.5">
-                        <h4 className="text-xs font-bold text-slate-900 font-heading">Online Payment (PayU)</h4>
+                        <h4 className="text-xs font-bold text-slate-900 font-heading">Online Payment</h4>
                       </div>
                       <p className="text-[11px] text-slate-500">
                         <span>UPI, GPay, PhonePe, Cards & Netbanking</span>
@@ -462,7 +463,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
               </div>
             )}
 
-            {/* Option 2: Pay on Counter (Shown ONLY if allowed by shopkeeper settings) */}
+            {/* Counter payment is hidden for APM Self-Service */}
             {allowsCounter && (
               <div
                 onClick={() => setPaymentMethod('Pay on Counter')}

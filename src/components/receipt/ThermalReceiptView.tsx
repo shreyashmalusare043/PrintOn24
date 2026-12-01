@@ -39,9 +39,10 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({
   const [isRetrievingPrint, setIsRetrievingPrint] = useState(false);
   const [printAnimationKey, setPrintAnimationKey] = useState(1);
   const barcodeRef = useRef<SVGSVGElement>(null);
+  const isSelfServiceOrder = order.config.serviceMode === 'Self-Service';
 
   useEffect(() => {
-    if (!barcodeRef.current) return;
+    if (!isSelfServiceOrder || !barcodeRef.current) return;
     JsBarcode(barcodeRef.current, order.tokenNumber, {
       format: 'CODE128',
       displayValue: false,
@@ -49,7 +50,7 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({
       width: 2,
       margin: 0
     });
-  }, [order.tokenNumber]);
+  }, [isSelfServiceOrder, order.tokenNumber]);
 
   // Exact online payment verification logic per requirements:
   // "Pay on Counter" -> NO "PAID" stamp (shows "PAY ON COUNTER • PENDING PAYMENT")
@@ -117,22 +118,24 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({
       toast.error('Popups blocked. Please allow popups to download receipt PDF.');
       return;
     }
-    let barcodeDataUrl: string;
-    try {
-      const barcodeSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      JsBarcode(barcodeSvg, order.tokenNumber, {
-        format: 'CODE128',
-        displayValue: false,
-        height: 48,
-        width: 2,
-        margin: 0
-      });
-      barcodeDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(barcodeSvg))}`;
-    } catch (error) {
-      console.error('Failed to generate token barcode for receipt:', error);
-      printWindow.close();
-      toast.error('Could not generate the token barcode.');
-      return;
+    let barcodeDataUrl = '';
+    if (isSelfServiceOrder) {
+      try {
+        const barcodeSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        JsBarcode(barcodeSvg, order.tokenNumber, {
+          format: 'CODE128',
+          displayValue: false,
+          height: 48,
+          width: 2,
+          margin: 0
+        });
+        barcodeDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(barcodeSvg))}`;
+      } catch (error) {
+        console.error('Failed to generate token barcode for receipt:', error);
+        printWindow.close();
+        toast.error('Could not generate the token barcode.');
+        return;
+      }
     }
     const receiptHtml = `
       <!DOCTYPE html>
@@ -168,10 +171,10 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({
           <div class="row" style="font-size: 16px; font-weight: 900; color: #FF1300; margin-top: 12px; border-top: 1px solid #e2e8f0; padding-top: 8px;">
             <span>Grand Total:</span><span>₹${order.grandTotal.toFixed(2)}</span>
           </div>
-          <div class="order-code">
+          ${isSelfServiceOrder ? `<div class="order-code">
             <img src="${barcodeDataUrl}" alt="Token ID barcode" />
             <strong>TOKEN ID: ${order.tokenNumber}</strong>
-          </div>
+          </div>` : ''}
           <div class="footer">
             <p>Thank you for printing with printOn24!</p>
             <p>Please present this digital receipt or Token at the shop counter.</p>
@@ -452,13 +455,14 @@ Shop link: https://www.printon24.in/shopkeeper/${encodeURIComponent(order.enterp
                 </p>
               </div>
 
-              {/* Scannable token ID barcode */}
-              <div className="pt-1 flex flex-col items-center justify-center">
-                <svg ref={barcodeRef} role="img" aria-label={`Barcode for token ${order.tokenNumber}`} />
-                <p className="text-[10px] font-mono font-bold tracking-widest text-slate-600 mt-1">
-                  TOKEN ID: {order.tokenNumber}
-                </p>
-              </div>
+              {isSelfServiceOrder && (
+                <div className="pt-1 flex flex-col items-center justify-center">
+                  <svg ref={barcodeRef} role="img" aria-label={`Barcode for token ${order.tokenNumber}`} />
+                  <p className="text-[10px] font-mono font-bold tracking-widest text-slate-600 mt-1">
+                    TOKEN ID: {order.tokenNumber}
+                  </p>
+                </div>
+              )}
 
               {/* Perforated Jagged Sawtooth Tear Edge at Bottom */}
               <div className="absolute -bottom-2.5 left-0 right-0 h-3 overflow-hidden flex">

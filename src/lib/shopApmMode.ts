@@ -10,6 +10,22 @@ export interface ShopServiceModeAccess {
   defaultMode: ShopServiceMode;
 }
 
+export function getShopPaymentMethodAccess(
+  paymentConfig: string,
+  isSelfServiceApmCheckout: boolean
+): { allowsCounter: boolean; allowsOnline: boolean } {
+  return {
+    allowsCounter:
+      !isSelfServiceApmCheckout &&
+      (paymentConfig === 'both' || paymentConfig === 'counter'),
+    allowsOnline:
+      isSelfServiceApmCheckout ||
+      paymentConfig === 'both' ||
+      paymentConfig === 'razorpay' ||
+      paymentConfig === 'payu'
+  };
+}
+
 const MACHINE_MODE_GRANTS: Record<string, Array<[PrintType, PrintSides]>> = {
   bw_single_side: [['Black & White', 'Single Side']],
   bw_duplex: [['Black & White', 'Back to Back']],
@@ -141,8 +157,11 @@ export function getApmPagePrice(
       continue;
     }
 
-    const price = pagePrices[type];
-    if (typeof price === 'number' && Number.isFinite(price) && price >= 0) return price;
+    const modePriceKey = `${mode[0] === 'Black & White' ? 'bw' : 'color'}_${mode[1] === 'Back to Back' ? 'duplex' : 'single_side'}`;
+    for (const priceKey of [modePriceKey, type]) {
+      const price = pagePrices[priceKey];
+      if (typeof price === 'number' && Number.isFinite(price) && price >= 0) return price;
+    }
   }
 
   return null;

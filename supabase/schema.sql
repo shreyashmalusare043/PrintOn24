@@ -533,6 +533,7 @@ CREATE TABLE IF NOT EXISTS "public"."print_orders" (
     "platform_fee" numeric DEFAULT 0 NOT NULL,
     "grand_total" numeric DEFAULT 0 NOT NULL,
     "payment_method" "text" DEFAULT 'Pay On Counter'::"text" NOT NULL,
+    "service_mode" "text" DEFAULT 'Counter'::"text" NOT NULL,
     "payment_status" "text" DEFAULT 'Pending'::"text" NOT NULL,
     "order_status" "text" DEFAULT 'Queued'::"text" NOT NULL,
     "notes" "text" DEFAULT ''::"text",
@@ -598,7 +599,11 @@ CREATE TABLE IF NOT EXISTS "public"."print_shops" (
     "equipment" "jsonb" DEFAULT '["Canon imageRUNNER ADVANCE", "HP LaserJet Enterprise", "Epson EcoTank L805"]'::"jsonb",
     "email" "text",
     "contact_phone" "text",
-    "landmark" "text"
+    "landmark" "text",
+    CONSTRAINT "print_shops_apm_machine_type_check" CHECK (
+        "apm_machine_type" IS NULL OR
+        "apm_machine_type" <@ '["bw_single_side", "bw_duplex", "color_single_side", "color_duplex", "bw_color_single_side", "bw_color_duplex"]'::"jsonb"
+    )
 );
 
 

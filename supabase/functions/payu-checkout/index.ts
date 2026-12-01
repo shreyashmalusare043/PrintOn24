@@ -120,18 +120,6 @@ Deno.serve(async (req) => {
         .eq("payu_txnid", txnid);
         if (paymentUpdateError) throw paymentUpdateError;
 
-        if (udf3) {
-          await supabase
-            .from("print_orders")
-            .update({
-              payment_method: "PayU Online",
-              payment_status: isPaymentSuccess ? "PAID" : "FAILED",
-              order_status: isPaymentSuccess ? "Queued" : "Payment Failed",
-              payu_txnid: txnid,
-              payu_payment_id: mihpayid,
-            })
-            .eq("id", udf3);
-        }
       }
 
       // If successful, record instant 0% commission split settlement to shopkeeper
@@ -226,17 +214,14 @@ Deno.serve(async (req) => {
 
         const { data: apmShop, error: apmShopError } = await supabase
           .from("print_shops")
-          .select("apm_enabled, payment_method_config")
+          .select("apm_enabled")
           .eq("id", shop_id)
           .maybeSingle();
 
         if (apmShopError) throw apmShopError;
-        const onlinePaymentAllowed = ["both", "razorpay", "payu", "online"].includes(
-          String(apmShop?.payment_method_config || "").toLowerCase()
-        );
-        if (!apmShop || apmShop.apm_enabled !== true || !onlinePaymentAllowed) {
+        if (!apmShop || apmShop.apm_enabled !== true) {
           return new Response(
-            JSON.stringify({ error: "This shop does not allow PayU payment for APM service." }),
+            JSON.stringify({ error: "Self-Service online payments are only available for APM-enabled shops." }),
             { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         }
@@ -372,20 +357,7 @@ Deno.serve(async (req) => {
         (!shop_id || shop_id === existingPayment.shop_id) &&
         requestMatchesOrder;
 
-      // Update print_orders if order_id is present
       const targetOrderId = existingPayment?.order_id;
-      if (targetOrderId && requestMatchesOrder && isSuccessful) {
-        await supabase
-          .from("print_orders")
-          .update({
-            payment_method: "PayU Online",
-            payment_status: isSuccessful ? "PAID" : "FAILED",
-            order_status: isSuccessful ? "Queued" : "Payment Failed",
-            payu_txnid: txnid,
-            payu_payment_id: verifiedPaymentId,
-          })
-          .eq("id", targetOrderId);
-      }
 
       // If membership purchase
       if (membership_id && isSuccessful) {

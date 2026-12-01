@@ -8,6 +8,7 @@ export interface DbPrintOrder {
   userId: string;
   shopId: string;
   shopName: string;
+  serviceMode: 'Self-Service' | 'Counter';
   tokenNumber: string;
   documentName: string;
   fileType: string;
@@ -297,6 +298,16 @@ function mapApmPagePrices(value: unknown): Record<string, number> {
   );
 }
 
+function mapApmMachineTypes(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+
+  return value.flatMap(machineType => {
+    if (typeof machineType !== 'string') return [];
+    const normalizedType = machineType.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    return normalizedType ? [normalizedType] : [];
+  });
+}
+
 function mapApmPrinterConfigs(value: unknown): Record<string, string> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
 
@@ -307,6 +318,31 @@ function mapApmPrinterConfigs(value: unknown): Record<string, string> {
       return normalizedType ? [[normalizedType, printerId]] : [];
     })
   );
+}
+
+export async function getShopApmSettings(shopId: string): Promise<{
+  apmEnabled: boolean;
+  softwareServiceEnabled: boolean;
+  apmMachineTypes: string[];
+  apmPrinterConfigs: Record<string, string>;
+  apmPagePrices: Record<string, number>;
+}> {
+  const { data, error } = await supabase
+    .from('print_shops')
+    .select('apm_enabled, software_service_enabled, apm_machine_type, apm_printer_configs, apm_page_prices')
+    .eq('id', shopId)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) throw new Error(`APM settings were not found for shop ${shopId}.`);
+
+  return {
+    apmEnabled: data.apm_enabled === true,
+    softwareServiceEnabled: data.software_service_enabled !== false,
+    apmMachineTypes: mapApmMachineTypes(data.apm_machine_type),
+    apmPrinterConfigs: mapApmPrinterConfigs(data.apm_printer_configs),
+    apmPagePrices: mapApmPagePrices(data.apm_page_prices)
+  };
 }
 
 async function getShopDynamicPaperTypeRows(shopId: string): Promise<ShopDynamicPaperTypeRow[]> {
@@ -565,9 +601,7 @@ export async function getPrintShops(): Promise<RemoteShopData[]> {
         address: shop.address,
         apmEnabled: shop.apm_enabled === true,
         softwareServiceEnabled: shop.software_service_enabled !== false,
-        apmMachineTypes: Array.isArray(shop.apm_machine_type)
-          ? shop.apm_machine_type.filter((machineType: unknown): machineType is string => typeof machineType === 'string')
-          : [],
+        apmMachineTypes: mapApmMachineTypes(shop.apm_machine_type),
         apmPrinterConfigs: mapApmPrinterConfigs(shop.apm_printer_configs),
         apmPagePrices: mapApmPagePrices(shop.apm_page_prices),
         terminalCode: shop.terminal_code || shop.shop_code || shop.id,
@@ -616,9 +650,7 @@ export async function findShopByCodeOrId(identifier: string): Promise<RemoteShop
       address: data.address,
       apmEnabled: data.apm_enabled === true,
       softwareServiceEnabled: data.software_service_enabled !== false,
-      apmMachineTypes: Array.isArray(data.apm_machine_type)
-        ? data.apm_machine_type.filter((machineType: unknown): machineType is string => typeof machineType === 'string')
-        : [],
+      apmMachineTypes: mapApmMachineTypes(data.apm_machine_type),
       apmPrinterConfigs: mapApmPrinterConfigs(data.apm_printer_configs),
       apmPagePrices: mapApmPagePrices(data.apm_page_prices),
       terminalCode: data.terminal_code || data.shop_code || data.id,
@@ -729,9 +761,7 @@ export function mapDbShopToEnterprise(shop: any, shopPricing?: ShopPricingRow | 
     phone: shop.phone || '+91 98220 11223',
     apmEnabled: shop.apm_enabled === true,
     softwareServiceEnabled: shop.software_service_enabled !== false,
-    apmMachineTypes: Array.isArray(shop.apm_machine_type)
-      ? shop.apm_machine_type.filter((machineType: unknown): machineType is string => typeof machineType === 'string')
-      : [],
+    apmMachineTypes: mapApmMachineTypes(shop.apm_machine_type),
     apmPrinterConfigs: mapApmPrinterConfigs(shop.apm_printer_configs),
     apmPagePrices: mapApmPagePrices(shop.apm_page_prices),
     rating: Number(shop.rating || 4.9),
@@ -768,6 +798,7 @@ export async function getUserOrders(userId?: string): Promise<DbPrintOrder[]> {
       userId: o.user_id,
       shopId: o.shop_id,
       shopName: o.shop_name,
+      serviceMode: o.service_mode === 'Self-Service' ? 'Self-Service' : 'Counter',
       tokenNumber: o.token_number,
       documentName: o.document_name,
       fileType: o.file_type,
@@ -794,34 +825,81 @@ export async function getUserOrders(userId?: string): Promise<DbPrintOrder[]> {
 
 export async function createDatabaseOrder(order: PrintOrder): Promise<boolean> {
   try {
-    const documentsConfig = order.documents && order.documents.length > 0
-      ? order.documents.map(d => {
-          const cfg = d.printConfig || order.config;
-          const isCustom = cfg.pageRangeType === 'Custom Range';
-          return {
-            id: d.id,
-            fileName: d.fileName,
-            fileType: d.fileType,
-            fileSize: d.fileSize,
-            storageUrl: d.storageUrl,
-            totalPages: d.totalPages,
-            config: isCustom ? { ...cfg, printType: '' as any, sides: '' as any } : cfg,
-            priceCalc: d.priceCalc
-          };
-        })
-      : [{
-          id: order.document?.id || order.id,
-          fileName: order.document?.fileName || 'Document',
-          fileType: order.document?.fileType || 'pdf',
-          fileSize: order.document?.fileSize || '1 MB',
-          storageUrl: order.document?.storageUrl,
-          totalPages: order.document?.totalPages || 1,
-          config: order.config.pageRangeType === 'Custom Range'
-            ? { ...order.config, printType: '' as any, sides: '' as any }
-            : order.config
+    const documents = order.documents?.length ? order.documents : [order.document];
+    const documentsConfig = documents.map(doc => {
+      const cfg = doc.printConfig || order.config;
+      const isCustom = cfg.pageRangeType === 'Custom Range';
+      let printSegments: Array<{
+        segmentNumber: number;
+        fromPage: number;
+        toPage: number;
+        selectedPages?: number[];
+        printType: string;
+        sides: string;
+      }> = [];
+
+      if (isCustom && cfg.customRanges?.length) {
+        printSegments = cfg.customRanges.map((range, index) => ({
+          segmentNumber: index + 1,
+          fromPage: range.fromPage,
+          toPage: range.toPage,
+          printType: range.printType,
+          sides: range.sides
+        }));
+      } else if (cfg.pageRangeType === 'Selected Pages' || cfg.pageRangeType === 'Selected pages') {
+        const selectedPages = cfg.selectedPageRange.split(',').flatMap(part => {
+          const match = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+          if (!match) return [];
+          const first = Number(match[1]);
+          const last = Number(match[2] || match[1]);
+          if (first < 1 || last < first || last > doc.totalPages) return [];
+          return Array.from({ length: last - first + 1 }, (_, index) => first + index);
+        });
+        printSegments = selectedPages.map((page, index) => ({
+          segmentNumber: index + 1,
+          fromPage: page,
+          toPage: page,
+          selectedPages: [page],
+          printType: cfg.printType,
+          sides: cfg.sides
+        }));
+      } else {
+        printSegments = [{
+          segmentNumber: 1,
+          fromPage: 1,
+          toPage: doc.totalPages || 1,
+          printType: cfg.printType,
+          sides: cfg.sides
         }];
+      }
+
+      return {
+        id: doc.id,
+        fileName: doc.fileName,
+        originalFileName: doc.originalFileName || doc.fileName,
+        fileType: doc.fileType,
+        mimeType: doc.mimeType || 'application/octet-stream',
+        fileUrl: doc.storageUrl || '',
+        originalFileUrl: doc.storageUrl || '',
+        storageUrl: doc.storageUrl || '',
+        storageBucket: doc.storageBucket || 'print_documents',
+        storagePath: doc.storagePath,
+        totalPages: doc.totalPages,
+        config: {
+          ...(isCustom ? { ...cfg, printType: '', sides: '' } : cfg),
+          ...(doc.excelScaling ? { excelScaling: doc.excelScaling } : {}),
+          ...(doc.selectedSheet ? { selectedSheet: doc.selectedSheet } : {})
+        },
+        print_segments: printSegments,
+        priceCalc: doc.priceCalc,
+        subtotal: doc.priceCalc?.subtotal
+      };
+    });
 
     const isOrderCustom = order.config.pageRangeType === 'Custom Range';
+    const documentName = documents.length > 1
+      ? `${documents.length} Documents (${documents.map(doc => doc.fileName).join(', ')})`
+      : order.document.fileName;
 
     const payload = {
       id: order.id,
@@ -829,13 +907,15 @@ export async function createDatabaseOrder(order: PrintOrder): Promise<boolean> {
       user_id: order.userId,
       shop_id: order.enterpriseId,
       shop_name: order.enterpriseName,
+      service_mode: order.config.serviceMode || 'Counter',
       token_number: order.tokenNumber,
-      document_name: order.document.fileName,
+      document_name: documentName,
       file_type: order.document.fileType,
-      total_pages: order.document.totalPages,
+      total_pages: order.calculatedPages,
       config_copies: order.config.copies,
       config_page_size: order.config.pageSize,
       config_paper_type: order.config.paperType,
+      config_layout: order.config.layout || 'Portrait',
       config_print_type: isOrderCustom ? '' : order.config.printType,
       config_sides: isOrderCustom ? '' : order.config.sides,
       subtotal: order.subtotal,
@@ -847,19 +927,22 @@ export async function createDatabaseOrder(order: PrintOrder): Promise<boolean> {
       order_status: order.status,
       documents_config: documentsConfig,
       notes: null,
-      customer_name: (order.customerName || '').trim() || null,
-      created_at: order.createdAt || new Date().toISOString()
+      customer_name: (order.customerName || '').trim() || null
     };
 
-    const { error } = await supabase.from('print_orders').insert(payload);
+    const { error } = await supabase
+      .from('print_orders')
+      .upsert(payload, { onConflict: 'id' });
     if (error) {
       if (error.code === '23505' || error.message?.includes('duplicate key')) {
         const retryOrderNum = `ORD-${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 90)}-${order.enterpriseName?.slice(0, 2).toUpperCase() || 'PO'}`;
         console.warn('Duplicate order_number in createDatabaseOrder, retrying with unique order_number:', retryOrderNum);
-        const { error: retryError } = await supabase.from('print_orders').insert({
-          ...payload,
-          order_number: retryOrderNum
-        });
+        const { error: retryError } = await supabase
+          .from('print_orders')
+          .upsert({
+            ...payload,
+            order_number: retryOrderNum
+          }, { onConflict: 'id' });
         if (!retryError) return true;
       }
       console.error('createDatabaseOrder error:', error);
@@ -867,27 +950,39 @@ export async function createDatabaseOrder(order: PrintOrder): Promise<boolean> {
     }
 
     // Also persist individual uploaded_documents if they have storage URLs
-    if (order.documents && order.documents.length > 0) {
-      for (const doc of order.documents) {
-        try {
-          await supabase.from('uploaded_documents').upsert(
-            {
-              id: doc.id,
-              user_id: order.userId,
-              file_name: doc.fileName,
-              file_type: doc.fileType,
-              file_size: doc.fileSize,
-              file_url: doc.storageUrl || '',
-              storage_path: doc.storageUrl || '',
-              total_pages: doc.totalPages,
-              print_config: doc.printConfig || order.config,
-              expires_at: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString()
-            },
-            { onConflict: 'id' }
-          );
-        } catch (e) {
-          console.warn('uploaded_documents upsert notice:', e);
-        }
+    for (const doc of documents) {
+      const docConfig = doc.printConfig || order.config;
+      const isCustom = docConfig.pageRangeType === 'Custom Range';
+      const { error: documentError } = await supabase.from('uploaded_documents').upsert(
+        {
+          id: doc.id,
+          user_id: order.userId,
+          shop_id: order.enterpriseId,
+          order_id: order.id,
+          file_name: doc.fileName,
+          original_file_name: doc.originalFileName || doc.fileName,
+          file_type: doc.fileType,
+          mime_type: doc.mimeType || 'application/octet-stream',
+          file_size: doc.fileSize,
+          file_size_mb: doc.fileSizeMb,
+          total_pages: doc.totalPages,
+          storage_bucket: doc.storageBucket || 'print_documents',
+          storage_path: doc.storagePath,
+          upload_status: doc.uploadStatus || 'READY',
+          preview_url: doc.previewUrl || doc.storageUrl || null,
+          converted_pdf_url: doc.convertedPdfUrl || null,
+          original_file_url: doc.storageUrl || doc.previewUrl || null,
+          excel_sheets: doc.excelSheets || null,
+          excel_scaling: doc.excelScaling || null,
+          image_editing: doc.imageEditing || {},
+          print_config: isCustom ? { ...docConfig, printType: '', sides: '' } : docConfig,
+          expiry_at: doc.expiryAt || new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+          deleted_at: null
+        },
+        { onConflict: 'id' }
+      );
+      if (documentError) {
+        console.warn('uploaded_documents upsert notice:', documentError);
       }
     }
 

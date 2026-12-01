@@ -1,4 +1,5 @@
 import { Capacitor } from '@capacitor/core';
+import { ArrowLeft, CircleCheck, CircleX } from 'lucide-react';
 import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { PrintPerfectContext, PrintPerfectProvider, usePrintPerfect } from '../../contexts/PrintPerfectContext';
@@ -47,6 +48,12 @@ import { DesktopSidebar } from './DesktopSidebar';
 
 const handledShopUrls = new Set<string>();
 
+interface PaymentFailureDetails {
+  txnid: string;
+  orderId: string;
+  reason: string;
+}
+
 type ActiveView =
   | 'home'
   | 'specific_enterprise'
@@ -75,6 +82,7 @@ const PrintPerfectAppContent: React.FC = () => {
     setActiveReceiptOrder,
     confirmOrderPayment,
     selectEnterprise,
+    restoreOrderForCheckout,
     selectedEnterprise,
     verifyAndSelectShopByCode,
     unreadNotifCount,
@@ -96,6 +104,8 @@ const PrintPerfectAppContent: React.FC = () => {
   const initialView: ActiveView = isPayUReturn ? 'payment_return' : startsOnUploadRoute ? 'upload' : startsOnScanRoute ? 'scan' : startsOnPrivateReportRoute ? 'report' : startsOnPrivatePrivacyRoute ? 'privacy_policy' : startsOnPrivateTermsRoute ? 'terms_conditions' : startsOnPrivateSettingsRoute ? 'settings' : 'home';
   const [activeTab, setActiveTab] = useState<TabType>(startsOnUploadRoute ? 'upload' : startsOnPrivateReportRoute ? 'report' : 'home');
   const [currentView, setCurrentView] = useState<ActiveView>(initialView);
+  const [preserveUploadSessionOnMount, setPreserveUploadSessionOnMount] = useState(false);
+  const [paymentFailure, setPaymentFailure] = useState<PaymentFailureDetails | null>(null);
   const [isAppDownloadSuggestionOpen, setIsAppDownloadSuggestionOpen] = useState(false);
   const isWeb = !Capacitor.isNativePlatform();
 
@@ -298,24 +308,31 @@ const PrintPerfectAppContent: React.FC = () => {
               return;
             }
 
-            const confirmedOrder = confirmOrderPayment(
+            const confirmation = await confirmOrderPayment(
               orderId,
               `PayU • Txn: ${txnid.slice(-8)}`,
               txnid
             );
-            if (!confirmedOrder) {
+            if (!confirmation) {
               toast.error(`Payment was confirmed, but the order could not be loaded. Contact support with transaction ID ${txnid}.`);
               return;
             }
-            toast.success(`Payment completed! Receipt generated for ${confirmedOrder.enterpriseName}.`);
-            setActiveReceiptOrder(confirmedOrder);
+            if (confirmation.persisted) {
+              toast.success(`Payment completed! Receipt generated for ${confirmation.order.enterpriseName}.`);
+            } else {
+              toast.error(`Payment completed, but the order could not be saved. Contact support with transaction ID ${txnid}.`);
+            }
+            setActiveReceiptOrder(confirmation.order);
             setCurrentView('thermal_receipt');
             scheduleAppDownloadSuggestion();
           })();
         }
       } else if (payStatus === 'failed') {
-        toast.error(`PayU payment failed: ${errorMsg || 'Transaction declined or cancelled.'}`);
-        setCurrentView('home');
+        setPaymentFailure({
+          txnid: txnid || '',
+          orderId: orderId || '',
+          reason: errorMsg || 'The transaction was cancelled or declined.'
+        });
       } else if (payStatus === 'success') {
         toast.error('PayU returned an incomplete payment response. Please contact support.');
         setCurrentView('home');
@@ -505,25 +522,87 @@ const PrintPerfectAppContent: React.FC = () => {
         </div>
 
         {/* Mobile Header (Hidden on Desktop) */}
-        <div className="md:hidden sticky top-0 z-50 bg-white/95 backdrop-blur-sm border-slate-100 border-[0px] border-solid border-[#ffffff]">
-          <TopHeader
-            onOpenDrawer={() => setIsDrawerOpen(true)}
-            onOpenNotifications={() => setIsNotificationsOpen(true)}
-            onSelectEnterpriseModal={() => setIsAllEnterprisesOpen(true)}
-            className="md:hidden sticky top-0 z-50 bg-white/95 backdrop-blur-sm border-solid border-[#ffffff] border-[0px] border-[transparent]" />
-        </div>
+        {currentView !== 'payment_return' && (
+          <div className="md:hidden sticky top-0 z-50 bg-white/95 backdrop-blur-sm border-slate-100 border-[0px] border-solid border-[#ffffff]">
+            <TopHeader
+              onOpenDrawer={() => setIsDrawerOpen(true)}
+              onOpenNotifications={() => setIsNotificationsOpen(true)}
+              onSelectEnterpriseModal={() => setIsAllEnterprisesOpen(true)}
+              className="md:hidden sticky top-0 z-50 bg-white/95 backdrop-blur-sm border-solid border-[#ffffff] border-[0px] border-[transparent]" />
+          </div>
+        )}
 
         {/* Dynamic Page Views */}
         <main className="flex-1 w-full pt-3 md:pt-6">
           {currentView === 'payment_return' && (
-            <section className="flex min-h-[65vh] items-center justify-center px-4">
-              <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
-                <div className="mx-auto mb-5 h-10 w-10 animate-spin rounded-full border-4 border-slate-200 border-t-[#FF1300]" />
-                <h1 className="text-lg font-bold text-slate-900">Confirming your payment</h1>
-                <p className="mt-2 text-sm text-slate-500">
-                  Payment received. Please wait while we verify it and prepare your receipt.
-                </p>
-              </div>
+            <section className="mx-auto flex min-h-[calc(100dvh-5rem)] w-full max-w-2xl items-center justify-center px-4 py-8 sm:px-6">
+              {paymentFailure ? (
+                <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 text-center shadow-[0_20px_60px_-24px_rgba(15,23,42,0.22)] sm:p-8">
+                  <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-full bg-red-50 text-[#FF1300]">
+                    <CircleX className="h-9 w-9" strokeWidth={1.8} />
+                  </div>
+                  <p className="mb-2 text-xs font-bold uppercase tracking-[0.16em] text-[#FF1300]">
+                    Payment status
+                  </p>
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                    Payment not completed
+                  </h1>
+                  <p className="mx-auto mt-3 max-w-sm break-words text-sm leading-6 text-slate-600">
+                    {paymentFailure.reason}
+                  </p>
+
+                  <div className="mt-6 grid gap-3 rounded-2xl bg-slate-50 p-4 text-left sm:grid-cols-2">
+                    {(() => {
+                      const failedOrder = orders.find(order => order.id === paymentFailure.orderId);
+                      return failedOrder ? (
+                        <div>
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Amount</p>
+                          <p className="mt-1 text-base font-bold text-slate-900">
+                            ₹{failedOrder.grandTotal.toFixed(2)}
+                          </p>
+                        </div>
+                      ) : null;
+                    })()}
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Transaction ID</p>
+                      <p className="mt-1 break-all text-sm font-semibold text-slate-800">
+                        {paymentFailure.txnid || 'Not available'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!restoreOrderForCheckout(paymentFailure.orderId)) {
+                        toast.error('The previous checkout could not be restored. Please upload your documents again.');
+                        setActiveTab('upload');
+                        setCurrentView('upload');
+                        return;
+                      }
+                      setActiveTab('upload');
+                      setCurrentView('checkout');
+                    }}
+                    className="mt-6 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#FF1300] px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF1300] focus-visible:ring-offset-2"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    Back to Payout & Checkout
+                  </button>
+                </div>
+              ) : (
+                <div className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+                  <div className="mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+                    <CircleCheck className="h-7 w-7" />
+                  </div>
+                  <div className="mx-auto mb-5 h-1 w-20 overflow-hidden rounded-full bg-slate-100">
+                    <div className="h-full w-1/2 animate-pulse rounded-full bg-emerald-500" />
+                  </div>
+                  <h1 className="text-lg font-bold text-slate-900">Confirming your payment</h1>
+                  <p className="mt-2 text-sm leading-6 text-slate-500">
+                    Payment received. Please wait while we verify it and prepare your receipt.
+                  </p>
+                </div>
+              )}
             </section>
           )}
 
@@ -582,6 +661,8 @@ const PrintPerfectAppContent: React.FC = () => {
           {currentView === 'upload' && (
             <UploadConfigurationView
               onProceedToCheckout={() => setCurrentView('checkout')}
+              preserveSessionOnMount={preserveUploadSessionOnMount}
+              onSessionPreserved={() => setPreserveUploadSessionOnMount(false)}
               sharedFiles={androidSharedFiles}
               onSharedFilesHandled={() => setAndroidSharedFiles(null)}
               onBackToHome={() => {
@@ -604,7 +685,10 @@ const PrintPerfectAppContent: React.FC = () => {
           {/* 5. Checkout View */}
           {currentView === 'checkout' && (
             <CheckoutView
-              onBack={() => setCurrentView('upload')}
+              onBack={() => {
+                setPreserveUploadSessionOnMount(true);
+                setCurrentView('upload');
+              }}
               onOrderSuccess={order => {
                 setActiveReceiptOrder(order);
                 setCurrentView('thermal_receipt');
@@ -698,12 +782,14 @@ const PrintPerfectAppContent: React.FC = () => {
         </main>
 
         {/* Global Bottom Navigation (Mobile Only) */}
-        <div className="md:hidden">
-          <BottomNav
-            activeTab={activeTab}
-            onChangeTab={handleTabChange}
-          />
-        </div>
+        {currentView !== 'payment_return' && (
+          <div className="md:hidden">
+            <BottomNav
+              activeTab={activeTab}
+              onChangeTab={handleTabChange}
+            />
+          </div>
+        )}
       </div>
       {/* Global Modals & Overlays */}
       <NavigationDrawer

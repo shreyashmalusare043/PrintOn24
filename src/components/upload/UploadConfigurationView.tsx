@@ -48,6 +48,8 @@ import { ImageEditorModal } from './ImageEditorModal';
 interface UploadConfigurationViewProps {
   onProceedToCheckout: () => void;
   onBackToHome?: () => void;
+  preserveSessionOnMount?: boolean;
+  onSessionPreserved?: () => void;
   sharedFiles?: File[] | null;
   onSharedFilesHandled?: () => void;
 }
@@ -71,6 +73,8 @@ const uploadFaqs: Array<[string, string]> = [
 
 export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = ({
   onProceedToCheckout,
+  preserveSessionOnMount = false,
+  onSessionPreserved,
   sharedFiles,
   onSharedFilesHandled
 }) => {
@@ -121,21 +125,61 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
   };
   const apmAccess = getShopServiceModeAccess(selectedEnterprise);
   const [serviceMode, setServiceMode] = useState<ShopServiceMode>(
-    apmAccess.defaultMode
+    preserveSessionOnMount && printConfig.serviceMode
+      ? printConfig.serviceMode
+      : apmAccess.defaultMode
   );
+  const [hasSelectedServiceMode, setHasSelectedServiceMode] = useState(
+    () => preserveSessionOnMount && Boolean(printConfig.serviceMode)
+  );
+  const initialServiceModeShopId = useRef(selectedEnterprise.id);
+  const printConfigurationRef = useRef<HTMLDivElement>(null);
+  const shouldScrollToPrintConfigurationRef = useRef(false);
   const hasApmMode = apmAccess.showModeSelector;
+  const isServiceModeReady = !hasApmMode || hasSelectedServiceMode;
   useEffect(() => {
-    setServiceMode(apmAccess.defaultMode);
-    updatePrintConfig({ serviceMode: apmAccess.defaultMode });
+    const isInitialShop = initialServiceModeShopId.current === selectedEnterprise.id;
+    if (!isInitialShop) {
+      initialServiceModeShopId.current = selectedEnterprise.id;
+      setHasSelectedServiceMode(false);
+    }
+
+    const restoredMode =
+      isInitialShop && preserveSessionOnMount && printConfig.serviceMode
+        ? printConfig.serviceMode
+        : apmAccess.defaultMode;
+    setServiceMode(restoredMode);
+    updatePrintConfig({ serviceMode: restoredMode });
   }, [selectedEnterprise.id, apmAccess.defaultMode]);
   const handleServiceModeChange = (mode: ShopServiceMode) => {
+    if (!hasSelectedServiceMode) {
+      shouldScrollToPrintConfigurationRef.current = true;
+    }
     setServiceMode(mode);
+    setHasSelectedServiceMode(true);
     updatePrintConfig({ serviceMode: mode });
   };
-
-  // Fresh Upload Session: clear any previous/recent documents when entering upload view
   useEffect(() => {
-    clearUploadSession();
+    if (!hasApmMode || !hasSelectedServiceMode || !shouldScrollToPrintConfigurationRef.current) {
+      return;
+    }
+    shouldScrollToPrintConfigurationRef.current = false;
+    const frameId = window.requestAnimationFrame(() => {
+      printConfigurationRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start'
+      });
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [hasApmMode, hasSelectedServiceMode]);
+
+  // Keep the current upload session when returning from checkout.
+  useEffect(() => {
+    if (preserveSessionOnMount) {
+      onSessionPreserved?.();
+    } else {
+      clearUploadSession();
+    }
   }, []);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -144,8 +188,17 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
   const [showDocSwitcher, setShowDocSwitcher] = useState(false);
 
   // Customer Name: empty for guests, auto-filled for logged-in users with deduplicated surname
+  const hasSavedCustomerName = Boolean(
+    user.name &&
+    user.name.trim() !== 'Guest' &&
+    user.name.trim() !== 'Customer' &&
+    user.name.trim() !== 'Guest User'
+  );
   const [customerName, setCustomerName] = useState(() => {
-    if (user.isAuthenticated && !user.isGuest && user.name && user.name.trim() !== 'Guest' && user.name.trim() !== 'Customer' && user.name.trim() !== 'Guest User') {
+    if (
+      hasSavedCustomerName &&
+      ((user.isAuthenticated && !user.isGuest) || preserveSessionOnMount)
+    ) {
       return formatFullName(user.name, user.surname);
     }
     return '';
@@ -153,7 +206,9 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
 
   // Keep guest name field empty on initial visit / tab reset, formatted on login
   useEffect(() => {
-    if (user.isAuthenticated && !user.isGuest && user.name) {
+    if (user.isAuthenticated && !user.isGuest && hasSavedCustomerName) {
+      setCustomerName(formatFullName(user.name, user.surname));
+    } else if (preserveSessionOnMount && hasSavedCustomerName) {
       setCustomerName(formatFullName(user.name, user.surname));
     } else if (!user.isAuthenticated || user.isGuest) {
       setCustomerName('');
@@ -591,6 +646,10 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
     }
     if (isSelectedShopOffline) {
       toast.error('PrintHub Is Offline');
+      return;
+    }
+    if (hasApmMode && !hasSelectedServiceMode) {
+      toast.error('Please select a service mode before continuing.');
       return;
     }
     const allDocs = uploadedDocs.length > 0 ? uploadedDocs : (currentDoc ? [currentDoc] : []);
@@ -1274,65 +1333,46 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
 
       {/* 4. Print Configure Section (Only shown when active document exists) */}
       {currentDoc && uploadedDocs.some(d => d.id === currentDoc.id) && (
-        <div key="print-configure-section" className="print-config-section space-y-3 pt-1">
-        {/* Prominent Active Document Name Display (Point 8) */}
-        {currentDoc && (
-          <div key="active-doc-banner" className="bg-gradient-to-r from-red-50/90 via-orange-50/70 to-amber-50/50 border border-red-200 rounded-2xl p-3.5 flex items-center justify-between gap-3 shadow-xs animate-in fade-in">
-            <div className="flex items-center gap-3 min-w-0 flex-1">
-              <div className="w-10 h-10 rounded-xl bg-white border border-red-200 text-[#FF1300] flex items-center justify-center shrink-0 shadow-xs">
-                {currentDoc.fileType === 'JPG' || currentDoc.fileType === 'PNG' ? (
-                  <ImageIcon className="w-5 h-5" />
-                ) : (
-                  <FileText className="w-5 h-5" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-[#FF1300] bg-white px-2 py-0.5 rounded-full border border-red-200/80">
-                    Active Document
-                  </span>
-                  <span className="text-[10px] text-slate-500 font-semibold">
-                    {currentDoc.fileType} • {currentDoc.conversionStatus === 'failed'
-                      ? 'Page preview unavailable'
-                      : (currentDoc.fileType === 'XLS' || currentDoc.fileType === 'XLSX') && currentDoc.conversionStatus !== 'converted'
-                        ? 'Choose sheet & Set'
-                        : `${currentDoc.totalPages} ${currentDoc.totalPages === 1 ? 'Page' : 'Pages'}`}
-                  </span>
-                </div>
-                <h4
-                  className="text-xs sm:text-sm font-bold text-slate-900 truncate mt-1"
-                  title={currentDoc.originalFileName || currentDoc.fileName}
-                >
-                  {currentDoc.originalFileName || currentDoc.fileName}
-                </h4>
-              </div>
-            </div>
-          </div>
-        )}
-
+        <>
         {hasApmMode && (
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-xs font-bold text-slate-800 font-heading">Select Mode</p>
-            <div className="flex items-center gap-1.5 bg-slate-100 p-0.5 rounded-xl">
+          <div className="rounded-2xl border border-red-100 bg-white p-3 shadow-xs sm:p-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-xs font-bold text-slate-900 font-heading">Select Mode</p>
+                  <p className="mt-1 text-[10px] leading-4 text-slate-500">
+                    Choose a service mode to continue.
+                  </p>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Select service mode"
+                  className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 sm:min-w-64"
+                >
               {(['Self-Service', 'Counter'] as const).map(mode => (
                   <button
                     key={mode}
                     type="button"
                     onClick={() => handleServiceModeChange(mode)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                      serviceMode === mode
-                        ? 'bg-white text-[#FF1300] shadow-xs'
+                    className={`min-h-10 rounded-lg px-3 py-2 text-xs font-bold transition-all ${
+                      hasSelectedServiceMode && serviceMode === mode
+                        ? 'bg-[#FF1300] text-white shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
-                    aria-pressed={serviceMode === mode}
+                    aria-pressed={hasSelectedServiceMode && serviceMode === mode}
                   >
                     {mode}
                   </button>
                 ))}
+                </div>
             </div>
           </div>
         )}
 
+        {isServiceModeReady && (
+        <div
+          ref={printConfigurationRef}
+          className="print-config-section scroll-mt-24 space-y-3 pt-1"
+        >
         <div className="flex items-center gap-2">
           <div className="w-7 h-7 rounded-lg bg-red-100 text-[#FF1300] flex items-center justify-center">
             <Settings2 className="w-4 h-4 stroke-[2.2]" />
@@ -2062,6 +2102,8 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
         </div>
       </div>
     )}
+        </>
+      )}
 
       {/* Empty State when no document uploaded or deleted */}
       {(!currentDoc || uploadedDocs.length === 0) && (
@@ -2075,6 +2117,7 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
       )}
 
       {/* 5. Estimate Total Section: Dynamic, NO GST, shows only Total Pages, Total Copies, Final Total Amount */}
+      {isServiceModeReady && (
       <div className="rounded-3xl p-4 bg-gradient-to-br from-red-50 to-orange-50 border border-red-200/80 shadow-sm space-y-3">
         <div className="flex items-center justify-between border-b border-red-100 pb-2">
           <span className="text-xs font-bold text-slate-700 uppercase tracking-wider font-heading">
@@ -2134,6 +2177,7 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
           <ArrowRight className="w-4 h-4" />
         </button>
       </div>
+      )}
       </div>
 
       {/* Right Side: Desktop Document Preview & Ad Play Section */}
