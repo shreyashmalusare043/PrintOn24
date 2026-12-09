@@ -403,6 +403,7 @@ interface PrintPerfectContextType {
   removeUploadedDoc: (docId: string) => void;
   updateDocEditing: (docId: string, editing: ImageEditingState) => void;
   updateDocImageOutput: (docId: string, outputUrl: string, editingState: ImageEditingState) => void;
+  updateDocPdfOutput: (docId: string, pdf: Blob, editingState: ImageEditingState) => Promise<void>;
   reconvertDocument: (docId: string, options: { selectedSheet?: string; scaling?: 'No Scaling' | 'Fit Sheet on One Page' | 'Fit All Columns on One Page' | 'Fit All Rows on One Page' }) => Promise<string | null>;
   validateSelectedPageRange: (rangeStr: string, totalPages: number) => { isValid: boolean; error?: string; pageCount: number; pages: number[] };
   validateCustomRanges: (rules: CustomPageRangeRule[], totalPages: number) => { isValid: boolean; error?: string; coveredPages: number[]; uncoveredPages: number[]; overlappingPages: number[] };
@@ -1585,6 +1586,111 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
       supabase.from('uploaded_documents').update(dbPayload).eq('id', docId).then();
     } catch (e) {
       console.warn('Failed to persist edited image output to database:', e);
+    }
+  };
+
+  const updateDocPdfOutput = async (docId: string, pdf: Blob, editingState: ImageEditingState): Promise<void> => {
+    const doc = uploadedDocs.find(item => item.id === docId);
+    if (!doc) {
+      throw new Error('The active print document could not be found.');
+    }
+    if (pdf.size > 50 * 1024 * 1024) {
+      throw new Error('The generated PDF exceeds the 50MB print-queue upload limit.');
+    }
+
+    const fileName = 'ID_Card_Print_A4.pdf';
+    const storagePath = `${doc.userId || user.id}/id-card-print-${docId}-${Date.now()}.pdf`;
+    const { error: uploadError } = await supabase.storage
+      .from('print_documents')
+      .upload(storagePath, pdf, {
+        cacheControl: '3600',
+        upsert: false,
+        contentType: 'application/pdf'
+      });
+    if (uploadError) {
+      console.error('ID card PDF storage upload failed:', uploadError);
+      throw new Error(`Could not upload the ID card PDF: ${uploadError.message}`);
+    }
+
+    const { data: urlData } = supabase.storage
+      .from('print_documents')
+      .getPublicUrl(storagePath);
+    const pdfUrl = urlData?.publicUrl;
+    if (!pdfUrl) {
+      await supabase.storage.from('print_documents').remove([storagePath]);
+      throw new Error('Could not create a print-queue link for the ID card PDF.');
+    }
+
+    const baseConfig: PrintConfig = doc.printConfig || {
+      pageSize: 'A4',
+      paperType: 'Normal',
+      printType: 'Color',
+      sides: 'Single Side',
+      copies: 1,
+      layout: 'Portrait',
+      pageRangeType: 'All Pages',
+      selectedPageRange: '1',
+      pagesPerSheet: '1-in-1'
+    };
+    const printConfig: PrintConfig = {
+      ...baseConfig,
+      pageSize: 'A4',
+      layout: 'Portrait',
+      pageRangeType: 'All Pages',
+      selectedPageRange: '1'
+    };
+    const fileSizeMb = Number((pdf.size / (1024 * 1024)).toFixed(2)) || 0.1;
+    const updatedDoc: UploadedDoc = {
+      ...doc,
+      fileName,
+      originalFileName: fileName,
+      fileType: 'PDF',
+      mimeType: 'application/pdf',
+      fileSize: pdf.size,
+      fileSizeMb,
+      totalPages: 1,
+      imageUrl: undefined,
+      previewUrl: pdfUrl,
+      convertedPdfUrl: pdfUrl,
+      isConverted: true,
+      pageCountMatchesPreview: true,
+      conversionStatus: 'converted',
+      storageBucket: 'print_documents',
+      storagePath,
+      storageUrl: pdfUrl,
+      uploadStatus: 'READY',
+      imageEditing: editingState,
+      printConfig
+    };
+
+    const { error: persistError } = await supabase.from('uploaded_documents').update({
+      file_name: fileName,
+      original_file_name: fileName,
+      file_type: 'PDF',
+      mime_type: 'application/pdf',
+      file_size: pdf.size,
+      file_size_mb: fileSizeMb,
+      total_pages: 1,
+      preview_url: pdfUrl,
+      converted_pdf_url: pdfUrl,
+      original_file_url: pdfUrl,
+      storage_bucket: 'print_documents',
+      storage_path: storagePath,
+      upload_status: 'READY',
+      image_editing: editingState,
+      print_config: printConfig,
+      conversion_service: 'ID-card-print-editor'
+    }).eq('id', docId);
+    if (persistError) {
+      console.error('ID card PDF queue record update failed:', persistError);
+      await supabase.storage.from('print_documents').remove([storagePath]);
+      throw new Error(`Could not save the ID card PDF to the print queue: ${persistError.message}`);
+    }
+
+    setUploadedDocs(previous => previous.map(item => item.id === docId ? updatedDoc : item));
+    if (currentDoc?.id === docId) {
+      setCurrentDoc(updatedDoc);
+      setPrintConfig(printConfig);
     }
   };
 
@@ -3748,6 +3854,7 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
         removeUploadedDoc,
         updateDocEditing,
         updateDocImageOutput,
+        updateDocPdfOutput,
         reconvertDocument,
         validateSelectedPageRange,
         validateCustomRanges,

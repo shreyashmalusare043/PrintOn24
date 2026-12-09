@@ -15,11 +15,14 @@ import {
   Upload,
   Check,
   Smartphone,
-  Monitor
+  Monitor,
+  CreditCard,
+  MoreHorizontal
 } from 'lucide-react';
 import type { ImageEditingState } from '../../types/printperfect';
 import { toast } from 'sonner';
 import { supabase } from '../../db/supabase';
+import { IdCardPrintEditor } from './IdCardPrintEditor';
 
 interface ImageEditorModalProps {
   isOpen: boolean;
@@ -38,6 +41,7 @@ interface ImageEditorModalProps {
     appliedPageSize?: string,
     appliedOrientation?: 'Portrait' | 'Landscape'
   ) => void;
+  onApplyPdf?: (pdf: Blob, isXerox: boolean) => Promise<void>;
 }
 
 export interface CanvasLayer {
@@ -152,10 +156,12 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
   orientation: initialOrientation = 'Portrait',
   onOrientationChange,
   onPageSizeChange,
-  onApply
+  onApply,
+  onApplyPdf
 }) => {
   // Navigation Tabs: Canvas, Crop, Rotate, Adjust, Images on Canvas
-  const [activeTab, setActiveTab] = useState<'canvas' | 'crop' | 'rotate' | 'adjust' | 'images'>('canvas');
+  const [activeTab, setActiveTab] = useState<'canvas' | 'crop' | 'rotate' | 'adjust' | 'images' | 'more'>('canvas');
+  const [editorMode, setEditorMode] = useState<'image' | 'id-card'>('image');
   const [currentPageSize, setCurrentPageSize] = useState<string>(pageSize || 'A4');
   const [orientation, setOrientation] = useState<'Portrait' | 'Landscape'>(
     initialOrientation || 'Portrait'
@@ -548,17 +554,53 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
     };
   }, [handleCanvasMouseUp]);
 
+  const getDisplayedImageBounds = (layer: CanvasLayer) => {
+    const paperRect = paperRef.current?.getBoundingClientRect();
+    const imageElement = layerDomRefs.current[layer.id]?.querySelector('img');
+    const naturalWidth = imageElement?.naturalWidth || 0;
+    const naturalHeight = imageElement?.naturalHeight || 0;
+
+    if (!paperRect || !naturalWidth || !naturalHeight) {
+      return { x: layer.x, y: layer.y, width: layer.width, height: layer.height };
+    }
+
+    const layerPixelWidth = (layer.width / 100) * paperRect.width;
+    const layerPixelHeight = (layer.height / 100) * paperRect.height;
+    const layerAspect = layerPixelWidth / layerPixelHeight;
+    const imageAspect = naturalWidth / naturalHeight;
+    let imagePixelWidth = layerPixelWidth;
+    let imagePixelHeight = layerPixelHeight;
+
+    if (imageAspect > layerAspect) {
+      imagePixelHeight = layerPixelWidth / imageAspect;
+    } else {
+      imagePixelWidth = layerPixelHeight * imageAspect;
+    }
+
+    const scale = layer.scale || 1;
+    imagePixelWidth *= scale;
+    imagePixelHeight *= scale;
+
+    return {
+      x: layer.x + ((layerPixelWidth - imagePixelWidth) / 2 / paperRect.width) * 100,
+      y: layer.y + ((layerPixelHeight - imagePixelHeight) / 2 / paperRect.height) * 100,
+      width: (imagePixelWidth / paperRect.width) * 100,
+      height: (imagePixelHeight / paperRect.height) * 100
+    };
+  };
+
   // When switching to Crop tab, initialize cropBox to active layer's exact bounds
   useEffect(() => {
     if (activeTab === 'crop' && activeLayer) {
+      const bounds = getDisplayedImageBounds(activeLayer);
       setCropBox({
-        x: Math.round(activeLayer.x),
-        y: Math.round(activeLayer.y),
-        width: Math.round(activeLayer.width),
-        height: Math.round(activeLayer.height)
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height
       });
     }
-  }, [activeTab, activeLayer?.id]);
+  }, [activeTab, activeLayer?.id, activeLayer?.width, activeLayer?.height, activeLayer?.x, activeLayer?.y]);
 
   // ==========================================
   // CROP TAB 8-HANDLE BOX & REAL CROP LOGIC
@@ -658,11 +700,12 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
       const natW = img.naturalWidth || 800;
       const natH = img.naturalHeight || 800;
 
-      // Calculate relative crop coordinates within the active layer
-      const layerLeft = activeLayer.x;
-      const layerTop = activeLayer.y;
-      const layerWidth = activeLayer.width || 1;
-      const layerHeight = activeLayer.height || 1;
+      // Map the crop against the visible object-fit image bounds, not its containing layer.
+      const imageBounds = getDisplayedImageBounds(activeLayer);
+      const layerLeft = imageBounds.x;
+      const layerTop = imageBounds.y;
+      const layerWidth = imageBounds.width || 1;
+      const layerHeight = imageBounds.height || 1;
 
       // Clamp cropBox coordinates to within activeLayer
       const cropLeft = Math.max(layerLeft, cropBox.x);
@@ -1085,90 +1128,94 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
   const canvasH = isLandscape ? pageSpec.printW : pageSpec.printH;
 
   if (!isOpen) return null;
+  if (editorMode === 'id-card') {
+    return (
+      <IdCardPrintEditor
+        initialImageUrl={imageUrl}
+        onClose={() => setEditorMode('image')}
+        onSave={async (pdf, isXerox) => {
+          if (!onApplyPdf) {
+            throw new Error('The print queue is unavailable. Please close the editor and try again.');
+          }
+          await onApplyPdf(pdf, isXerox);
+        }}
+      />
+    );
+  }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 select-none animate-in fade-in-50">
-      <div className="w-full max-w-4xl bg-white border border-slate-200 rounded-3xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden text-slate-900">
-        {/* Header Bar - Light Theme */}
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-red-50 text-[#FF1300] border border-red-200 flex items-center justify-center shrink-0">
-              <FileText className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-sm font-extrabold text-slate-900 font-heading truncate">
-                Print Canvas Editor
-              </h2>
-              <p className="text-[11px] text-slate-500 truncate">
-                {(activeLayer?.name) || fileName || 'Image 1'} ({currentPageSize} • {orientation}) • {layers.length}/4 Images
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            {/* Orientation Switch: Portrait & Landscape Options (Requirement 1 & 3) */}
-            <div className="flex items-center bg-slate-200/90 p-0.5 rounded-xl border border-slate-300 shadow-2xs">
-              <button
-                type="button"
-                onClick={() => handleOrientationSwitch('Portrait')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                  orientation === 'Portrait'
-                    ? 'bg-white text-[#FF1300] shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-                title="Portrait Canvas"
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Portrait</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOrientationSwitch('Landscape')}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                  orientation === 'Landscape'
-                    ? 'bg-white text-[#FF1300] shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-                title="Landscape Canvas"
-              >
-                <Monitor className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Landscape</span>
-              </button>
-            </div>
-
-            {/* Paper Size Selector */}
-            <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-xl border border-slate-200 text-xs shadow-xs">
-              <span className="text-[10px] text-slate-500 font-bold uppercase">Size:</span>
-              <select
-                value={currentPageSize}
-                onChange={e => handlePageSizeSwitch(e.target.value)}
-                className="bg-transparent text-slate-800 font-bold text-xs focus:outline-none cursor-pointer"
-              >
-                {availablePageSizes.map(size => (
-                  <option key={size} value={size} className="bg-white text-slate-800">
-                    {size}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
-              title="Close Editor"
-              aria-label="Close"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
+    <div className="fixed inset-0 z-50 flex h-[100dvh] w-screen select-none flex-col overflow-hidden bg-[#08090b] text-white animate-in fade-in-50">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-white/5 bg-[#0b0c0f] px-3 py-2.5 text-white sm:px-5">
+        <button
+          type="button"
+          onClick={onClose}
+          className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-300 transition hover:bg-white/10 hover:text-white"
+          title="Close editor"
+          aria-label="Close editor"
+        >
+          <X className="h-5 w-5" />
+        </button>
+        <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 p-1">
+          <button
+            type="button"
+            onClick={() => handleOrientationSwitch('Portrait')}
+            className={`flex h-9 w-10 items-center justify-center rounded-lg transition ${
+              orientation === 'Portrait' ? 'bg-red-500/15 text-red-300' : 'text-slate-300 hover:bg-white/10'
+            }`}
+            title="Portrait canvas"
+            aria-label="Portrait canvas"
+            aria-pressed={orientation === 'Portrait'}
+          >
+            <Smartphone className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOrientationSwitch('Landscape')}
+            className={`flex h-9 w-10 items-center justify-center rounded-lg transition ${
+              orientation === 'Landscape' ? 'bg-red-500/15 text-red-300' : 'text-slate-300 hover:bg-white/10'
+            }`}
+            title="Landscape canvas"
+            aria-label="Landscape canvas"
+            aria-pressed={orientation === 'Landscape'}
+          >
+            <Monitor className="h-4 w-4" />
+          </button>
+          <span className="mx-1 h-5 w-px bg-white/10" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={handleCenter}
+            className="flex h-9 w-10 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white"
+            title="Center image"
+            aria-label="Center image"
+          >
+            <AlignCenter className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleFitToPage}
+            className="flex h-9 w-10 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white"
+            title="Fit image to page"
+            aria-label="Fit image to page"
+          >
+            <Maximize2 className="h-4 w-4" />
+          </button>
         </div>
+        <button
+          type="button"
+          disabled={isApplying}
+          onClick={handleApplyAllEdits}
+          className="flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#FF1300] px-4 text-xs font-bold text-white shadow-md transition hover:bg-[#E01100] disabled:opacity-50 sm:px-5 sm:text-sm"
+        >
+          <Check className="h-4 w-4" />
+          <span>{isApplying ? 'Saving…' : 'Apply'}</span>
+        </button>
+      </header>
 
         {/* Workspace Body */}
-        <div className="flex-1 overflow-y-auto flex flex-col md:flex-row items-stretch">
+        <div className="flex min-h-0 flex-1 flex-col items-stretch overflow-hidden">
           {/* Left Canvas Preview Area: Scaled to fit available space without hidden parts */}
           <div
-            className="flex-1 bg-slate-100/90 p-3 sm:p-6 flex items-center justify-center relative overflow-hidden border-b md:border-b-0 md:border-r border-slate-200 min-h-[300px] mt-[0px] mb-[0px]"
+            className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[#28292d] p-2 sm:p-4"
             onMouseMove={handleCanvasMouseMove}
             onTouchMove={handleCanvasMouseMove}
           >
@@ -1177,10 +1224,10 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
               ref={paperRef}
               style={{
                 aspectRatio: `${canvasW} / ${canvasH}`,
-                width: isLandscape ? 'min(100%, 640px)' : 'auto',
-                height: isLandscape ? 'auto' : 'min(52vh, 460px)',
-                maxWidth: 'calc(100% - 1.5rem)',
-                maxHeight: 'min(52vh, 460px)'
+                width: isLandscape ? 'min(100%, 900px)' : 'auto',
+                height: isLandscape ? 'auto' : 'min(100%, calc(100dvh - 250px))',
+                maxWidth: '100%',
+                maxHeight: '100%'
               }}
               className="relative bg-white text-slate-900 rounded-xs shadow-2xl border border-slate-300 transition-all select-none overflow-hidden mx-auto my-auto shrink-0"
             >
@@ -1371,97 +1418,109 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
             </div>
           </div>
 
-          {/* Right Control Panel - Light Theme */}
-          <div className="w-full md:w-80 bg-white p-4 flex flex-col justify-between space-y-4 mt-[0px]">
-            <div>
-              {/* 5 Sub-Navigation Tabs */}
-              <div className="flex items-center justify-between bg-slate-100 p-1 rounded-2xl border border-slate-200">
-                {/* Canvas Tab */}
+          {/* Bottom editor dock */}
+          <div className="max-h-[42dvh] w-full shrink-0 overflow-hidden border-t border-white/10 bg-[#090a0d] px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-5 md:max-h-[40dvh]">
+            <div className="flex min-h-0 flex-col-reverse">
+              <div className="flex items-center gap-1 overflow-x-auto rounded-2xl border border-white/10 bg-[#121317] p-1">
                 <button
                   type="button"
                   onClick={() => setActiveTab('canvas')}
-                  aria-label="Canvas"
-                  title="Canvas"
-                  className={`p-2.5 rounded-xl transition-all flex items-center justify-center flex-1 ${
+                  aria-label="Canvas tools"
+                  title="Canvas tools"
+                  className={`flex min-w-[62px] flex-1 flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 transition-all ${
                     activeTab === 'canvas'
-                      ? 'bg-[#FF1300] text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                      ? 'bg-white text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  <FileText className="w-4 h-4" />
+                  <FileText className="h-4 w-4" />
+                  <span className="text-[9px] font-semibold">Canvas</span>
                 </button>
-
-                {/* Crop Tab */}
                 <button
                   type="button"
                   onClick={() => setActiveTab('crop')}
                   aria-label="Crop"
                   title="Crop"
-                  className={`p-2.5 rounded-xl transition-all flex items-center justify-center flex-1 ${
+                  className={`flex min-w-[62px] flex-1 flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 transition-all ${
                     activeTab === 'crop'
-                      ? 'bg-[#FF1300] text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                      ? 'bg-white text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  <Crop className="w-4 h-4" />
+                  <Crop className="h-4 w-4" />
+                  <span className="text-[9px] font-semibold">Crop</span>
                 </button>
-
-                {/* Rotation Tab */}
                 <button
                   type="button"
                   onClick={() => setActiveTab('rotate')}
                   aria-label="Rotation"
                   title="Rotation"
-                  className={`p-2.5 rounded-xl transition-all flex items-center justify-center flex-1 ${
+                  className={`flex min-w-[62px] flex-1 flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 transition-all ${
                     activeTab === 'rotate'
-                      ? 'bg-[#FF1300] text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                      ? 'bg-white text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  <RotateCw className="w-4 h-4" />
+                  <RotateCw className="h-4 w-4" />
+                  <span className="text-[9px] font-semibold">Rotate</span>
                 </button>
-
-                {/* Adjust Tab */}
                 <button
                   type="button"
                   onClick={() => setActiveTab('adjust')}
                   aria-label="Adjust"
                   title="Adjust"
-                  className={`p-2.5 rounded-xl transition-all flex items-center justify-center flex-1 ${
+                  className={`flex min-w-[62px] flex-1 flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 transition-all ${
                     activeTab === 'adjust'
-                      ? 'bg-[#FF1300] text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                      ? 'bg-white text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  <Sun className="w-4 h-4" />
+                  <Sun className="h-4 w-4" />
+                  <span className="text-[9px] font-semibold">Adjust</span>
                 </button>
-
-                {/* Images on Canvas */}
                 <button
                   type="button"
                   onClick={() => setActiveTab('images')}
-                  aria-label="Images on Canvas"
-                  title="Images on Canvas"
-                  className={`p-2.5 rounded-xl transition-all flex items-center justify-center flex-1 relative ${
+                  aria-label="Add image"
+                  title="Add image"
+                  className={`relative flex min-w-[62px] flex-1 flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 transition-all ${
                     activeTab === 'images'
-                      ? 'bg-[#FF1300] text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+                      ? 'bg-white text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  <ImagePlus className="w-4 h-4" />
+                  <ImagePlus className="h-4 w-4" />
+                  <span className="text-[9px] font-semibold">Add image</span>
                   {layers.length > 1 && (
                     <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-500" />
                   )}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('more')}
+                  aria-label="More options"
+                  title="More options"
+                  className={`flex min-w-[62px] flex-1 flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 transition-all ${
+                    activeTab === 'more'
+                      ? 'bg-white text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                  <span className="text-[9px] font-semibold">More</span>
+                </button>
               </div>
 
               {/* Tab Contents */}
-              <div className="mt-4 space-y-4">
+              <div
+                key={activeTab}
+                className="mb-3 mt-0 max-h-[29dvh] min-h-0 overflow-y-auto space-y-3 animate-in slide-in-from-bottom-2 fade-in duration-300"
+              >
                 {/* 1. CANVAS TAB: "Selected image placement" div completely removed */}
                 {activeTab === 'canvas' && (
                   <div className="space-y-4 animate-in fade-in-50">
                     <div>
-                      <div className="flex items-center justify-between text-xs text-slate-700 font-bold mb-1.5">
+                      <div className="flex items-center justify-between text-xs text-slate-200 font-bold mb-1.5">
                         <span>Zoom & Scale</span>
                         <span className="font-mono text-[#FF1300]">
                           {Math.round((activeLayer?.scale || 1) * 100)}%
@@ -1471,7 +1530,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                         <button
                           type="button"
                           onClick={() => handleScaleChange((activeLayer?.scale || 1) - 0.1)}
-                          className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors"
+                          className="p-2 rounded-xl bg-[#17181d] hover:bg-[#22242a] text-slate-300 border border-white/10 transition-colors"
                           title="Zoom out"
                         >
                           <ZoomOut className="w-3.5 h-3.5" />
@@ -1488,7 +1547,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                         <button
                           type="button"
                           onClick={() => handleScaleChange((activeLayer?.scale || 1) + 0.1)}
-                          className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors"
+                          className="p-2 rounded-xl bg-[#17181d] hover:bg-[#22242a] text-slate-300 border border-white/10 transition-colors"
                           title="Zoom in"
                         >
                           <ZoomIn className="w-3.5 h-3.5" />
@@ -1496,78 +1555,18 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={handleCenter}
-                        className="py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 flex items-center justify-center gap-1.5 border border-slate-200 transition-colors"
-                      >
-                        <AlignCenter className="w-3.5 h-3.5 text-[#FF1300]" />
-                        <span>Center</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleFitToPage}
-                        className="py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 flex items-center justify-center gap-1.5 border border-slate-200 transition-colors"
-                      >
-                        <Maximize2 className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Fit to Page</span>
-                      </button>
-                    </div>
-
-                    {/* Canvas Orientation Options (Portrait / Landscape) */}
-                    <div className="pt-2 border-t border-slate-100">
-                      <label className="text-[11px] font-bold text-slate-600 uppercase tracking-wider block mb-1.5">
-                        Canvas Orientation
-                      </label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleOrientationSwitch('Portrait')}
-                          className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                            orientation === 'Portrait'
-                              ? 'border-[#FF1300] bg-red-50 text-[#FF1300] ring-1 ring-[#FF1300]'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                          }`}
-                        >
-                          <Smartphone className="w-3.5 h-3.5" />
-                          <span>Portrait</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleOrientationSwitch('Landscape')}
-                          className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                            orientation === 'Landscape'
-                              ? 'border-[#FF1300] bg-red-50 text-[#FF1300] ring-1 ring-[#FF1300]'
-                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                          }`}
-                        >
-                          <Monitor className="w-3.5 h-3.5" />
-                          <span>Landscape</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <p className="text-[11px] text-slate-500 pt-1 leading-relaxed">
-                      Tip: Click and drag any image directly on the canvas to place it anywhere inside the printable area.
-                    </p>
                   </div>
                 )}
 
                 {/* 2. CROP TAB: "Gallery crop editor" div completely removed */}
                 {activeTab === 'crop' && (
                   <div className="space-y-4 animate-in fade-in-50">
-                    <div className="flex items-center justify-between text-xs text-slate-700 font-semibold px-1">
+                    <div className="flex items-center justify-between text-xs text-slate-200 font-semibold px-1">
                       <span>Crop Area:</span>
-                      <span className="font-mono text-slate-500">
+                      <span className="font-mono text-slate-400">
                         {cropBox.width}% × {cropBox.height}%
                       </span>
                     </div>
-
-                    <p className="text-[11px] text-slate-500 leading-relaxed">
-                      Drag from the 4 corners or 4 side edges to resize the crop box. Drag inside the box to reposition.
-                    </p>
 
                     <button
                       type="button"
@@ -1583,7 +1582,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                 {/* 3. ROTATION TAB */}
                 {activeTab === 'rotate' && (
                   <div className="space-y-4 animate-in fade-in-50">
-                    <div className="flex items-center justify-between text-xs text-slate-700 font-bold">
+                    <div className="flex items-center justify-between text-xs text-slate-200 font-bold">
                       <span>Current Orientation</span>
                       <span className="font-mono text-[#FF1300]">{activeLayer?.rotation ?? 0}°</span>
                     </div>
@@ -1592,16 +1591,16 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRotate(-90)}
-                        className="py-3 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 flex flex-col items-center justify-center gap-1.5 border border-slate-200 transition-colors"
+                        className="py-3 px-2 rounded-xl bg-[#17181d] hover:bg-[#22242a] text-xs font-bold text-slate-200 flex flex-col items-center justify-center gap-1.5 border border-white/10 transition-colors"
                       >
-                        <RotateCcw className="w-4 h-4 text-slate-600" />
+                        <RotateCcw className="w-4 h-4 text-slate-300" />
                         <span>-90° CCW</span>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => handleRotate(90)}
-                        className="py-3 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 flex flex-col items-center justify-center gap-1.5 border border-slate-200 transition-colors"
+                        className="py-3 px-2 rounded-xl bg-[#17181d] hover:bg-[#22242a] text-xs font-bold text-slate-200 flex flex-col items-center justify-center gap-1.5 border border-white/10 transition-colors"
                       >
                         <RotateCw className="w-4 h-4 text-[#FF1300]" />
                         <span>+90° CW</span>
@@ -1610,16 +1609,13 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRotate(180)}
-                        className="py-3 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 flex flex-col items-center justify-center gap-1.5 border border-slate-200 transition-colors"
+                        className="py-3 px-2 rounded-xl bg-[#17181d] hover:bg-[#22242a] text-xs font-bold text-slate-200 flex flex-col items-center justify-center gap-1.5 border border-white/10 transition-colors"
                       >
                         <RotateCw className="w-4 h-4 text-amber-500" />
                         <span>180° Flip</span>
                       </button>
                     </div>
 
-                    <p className="text-[11px] text-slate-500 leading-relaxed">
-                      The rotated orientation is saved and carried directly into the final print and preview.
-                    </p>
                   </div>
                 )}
 
@@ -1628,12 +1624,12 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                   <div className="space-y-4 animate-in fade-in-50">
                     {/* Brightness */}
                     <div>
-                      <div className="flex items-center justify-between text-xs text-slate-700 font-bold mb-1.5">
+                      <div className="flex items-center justify-between text-xs text-slate-200 font-bold mb-1.5">
                         <span className="flex items-center gap-1.5">
                           <Sun className="w-3.5 h-3.5 text-amber-500" />
                           <span>Brightness</span>
                         </span>
-                        <span className="font-mono text-slate-600">{activeLayer?.brightness ?? 100}%</span>
+                        <span className="font-mono text-slate-400">{activeLayer?.brightness ?? 100}%</span>
                       </div>
                       <input
                         type="range"
@@ -1647,12 +1643,12 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
 
                     {/* Contrast */}
                     <div>
-                      <div className="flex items-center justify-between text-xs text-slate-700 font-bold mb-1.5">
+                      <div className="flex items-center justify-between text-xs text-slate-200 font-bold mb-1.5">
                         <span className="flex items-center gap-1.5">
                           <Sun className="w-3.5 h-3.5 text-slate-500" />
                           <span>Contrast</span>
                         </span>
-                        <span className="font-mono text-slate-600">{activeLayer?.contrast ?? 100}%</span>
+                        <span className="font-mono text-slate-400">{activeLayer?.contrast ?? 100}%</span>
                       </div>
                       <input
                         type="range"
@@ -1670,14 +1666,14 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                 {activeTab === 'images' && (
                   <div className="space-y-3 animate-in fade-in-50">
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-bold text-slate-700">
+                      <span className="text-xs font-bold text-slate-200">
                         Images on Canvas ({layers.length}/4)
                       </span>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={handleAutoArrangeGrid}
-                          className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] font-bold transition-colors"
+                          className="px-2 py-1 rounded-lg bg-[#17181d] hover:bg-[#22242a] text-slate-200 border border-white/10 text-[11px] font-bold transition-colors"
                           title="Auto-arrange all images into clean grid"
                         >
                           Auto Grid
@@ -1686,7 +1682,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                           <button
                             type="button"
                             onClick={() => fileInputRef.current?.click()}
-                            className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-[#FF1300] border border-red-200 text-[11px] font-bold flex items-center gap-1 transition-colors"
+                            className="px-2.5 py-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300 border border-red-400/20 text-[11px] font-bold flex items-center gap-1 transition-colors"
                           >
                             <Upload className="w-3 h-3" />
                             <span>Add</span>
@@ -1704,7 +1700,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                     />
 
                     {/* Image Layers List */}
-                    <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                    <div className="space-y-2 max-h-28 overflow-y-auto pr-1">
                       {layers.map((layer, index) => {
                         const isSelected = layer.id === activeLayerId;
                         return (
@@ -1713,12 +1709,12 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                             onClick={() => setActiveLayerId(layer.id)}
                             className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 cursor-pointer transition-all ${
                               isSelected
-                                ? 'bg-red-50/80 border-[#FF1300] text-slate-900 shadow-xs'
-                                : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                                ? 'bg-white/10 border-white/30 text-white shadow-xs'
+                                : 'bg-[#121317] border-white/10 text-slate-300 hover:border-white/20'
                             }`}
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="w-9 h-9 rounded-lg bg-slate-200 overflow-hidden shrink-0 border border-slate-300">
+                              <div className="w-9 h-9 rounded-lg bg-slate-800 overflow-hidden shrink-0 border border-white/10">
                                 <img
                                   src={layer.url}
                                   alt={layer.name}
@@ -1742,7 +1738,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                                   e.stopPropagation();
                                   handleRemoveLayer(layer.id);
                                 }}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-300 hover:bg-red-500/10 transition-colors"
                                 title="Remove Image"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1753,51 +1749,53 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                       })}
                     </div>
 
-                    <p className="text-[11px] text-slate-500 pt-1 leading-relaxed">
-                      Click any image to select it. You can move, rotate, scale, and place each image independently on the page.
-                    </p>
+                  </div>
+                )}
+
+                {activeTab === 'more' && (
+                  <div className="grid grid-cols-2 gap-2 animate-in fade-in-50">
+                    <label className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#15161b] px-3 py-2 text-xs font-bold text-slate-200">
+                      <span>Paper size</span>
+                      <select
+                        value={currentPageSize}
+                        onChange={event => handlePageSizeSwitch(event.target.value)}
+                        className="max-w-24 bg-transparent text-xs font-bold text-white outline-none"
+                      >
+                        {availablePageSizes.map(size => (
+                          <option key={size} value={size} className="bg-[#15161b]">{size}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setEditorMode('id-card')}
+                      className="flex items-center justify-center gap-2 rounded-xl border border-red-400/20 bg-red-500/10 px-3 py-2 text-xs font-bold text-red-300 transition hover:bg-red-500/20"
+                    >
+                      <CreditCard className="h-4 w-4" />
+                      ID Card Print · A4
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAutoArrangeGrid}
+                      className="flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#15161b] px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-white/10"
+                    >
+                      <ImagePlus className="h-4 w-4" />
+                      Auto grid
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleReset}
+                      className="flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#15161b] px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-white/10"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                      Reset edits
+                    </button>
                   </div>
                 )}
               </div>
             </div>
-
-            {/* Bottom Actions: Cancel, Reset, Apply */}
-            <div className="pt-3 border-t border-slate-200 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 border border-slate-200 transition-colors text-center"
-              >
-                Cancel
-              </button>
-
-              <button
-                type="button"
-                onClick={handleReset}
-                className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 border border-slate-200 transition-colors text-center"
-              >
-                Reset
-              </button>
-
-              <button
-                type="button"
-                disabled={isApplying}
-                onClick={handleApplyAllEdits}
-                className="flex-1 py-2.5 rounded-xl bg-[#FF1300] hover:bg-[#E01100] active:scale-95 text-white text-xs font-bold shadow-md shadow-red-500/20 transition-all font-heading text-center flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
-              >
-                {isApplying ? (
-                  <span>Applying...</span>
-                ) : (
-                  <>
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Apply</span>
-                  </>
-                )}
-              </button>
-            </div>
           </div>
         </div>
-      </div>
     </div>
   );
 };

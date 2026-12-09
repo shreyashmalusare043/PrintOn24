@@ -38,7 +38,7 @@ import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
 import { supabase } from '../../db/supabase';
 import { getPrintModeEligibility, type PrintSides, type PrintType } from '../../lib/printEligibility';
 import { getApmPrintModeEligibility, getShopServiceModeAccess, isBackToBackRestrictedByPageCount, isServiceModePrintSettingEligible, type ShopServiceMode } from '../../lib/shopApmMode';
-import { fetchUploadPageAds, getShopAvailablePaperSizes, getShopPaperPricingDetails, type UploadPageAdItem } from '../../services/api';
+import { fetchUploadPageAds, getShopAvailablePaperSizes, getShopPaperPricingDetails, recordUserConsent, type UploadPageAdItem } from '../../services/api';
 import type { CustomPageRangeRule, ImageEditingState, UploadedDoc } from '../../types/printperfect';
 import { formatFullName } from '../../utils/nameFormat';
 import { getPowerPointSlideCount } from '../../utils/powerPointSlideCount';
@@ -71,6 +71,24 @@ const uploadFaqs: Array<[string, string]> = [
   ['Do I need to scan a QR code to upload?', 'No. A shop link or a search by name selects the shop for you. Scanning the QR code or typing the shop code works too.']
 ];
 
+const getSavedPrintOrderEmail = () => {
+  try {
+    return localStorage.getItem('printon24_customer_email') || '';
+  } catch (error) {
+    console.warn('Could not read the saved print-order email:', error);
+    return '';
+  }
+};
+
+const getSavedPrintOrderName = () => {
+  try {
+    return localStorage.getItem('printon24_customer_name') || '';
+  } catch (error) {
+    console.warn('Could not read the saved print-order name:', error);
+    return '';
+  }
+};
+
 export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = ({
   onProceedToCheckout,
   preserveSessionOnMount = false,
@@ -101,6 +119,7 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
     removeUploadedDoc,
     updateDocEditing,
     updateDocImageOutput,
+    updateDocPdfOutput,
     reconvertDocument,
     validateSelectedPageRange,
     validateCustomRanges,
@@ -201,6 +220,9 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
     ) {
       return formatFullName(user.name, user.surname);
     }
+    if (!user.isAuthenticated || user.isGuest) {
+      return getSavedPrintOrderName();
+    }
     return '';
   });
 
@@ -211,7 +233,7 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
     } else if (preserveSessionOnMount && hasSavedCustomerName) {
       setCustomerName(formatFullName(user.name, user.surname));
     } else if (!user.isAuthenticated || user.isGuest) {
-      setCustomerName('');
+      setCustomerName(currentName => currentName.trim() || getSavedPrintOrderName());
     }
   }, [user.isAuthenticated, user.isGuest, user.name, user.surname]);
 
@@ -298,6 +320,13 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
   // Terms and Conditions Modal State
   const [isTermsModalOpen, setIsTermsModalOpen] = useState(false);
   const [hasAgreedTerms, setHasAgreedTerms] = useState(false);
+  const [isSavingTerms, setIsSavingTerms] = useState(false);
+  const termsEmailRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isTermsModalOpen) return;
+    setHasAgreedTerms(false);
+  }, [isTermsModalOpen]);
 
   // Active paper sizes loaded from the connected shop's dynamic paper types.
   const [availablePaperSizes, setAvailablePaperSizes] = useState<string[]>([]);
@@ -665,8 +694,14 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
       });
       return;
     }
-    // Update user name for the order (for guests, updateUser stores strictly in sessionStorage without syncing to DB)
-    updateUser({ name: customerName.trim() });
+    const submittedName = customerName.trim();
+    try {
+      localStorage.setItem('printon24_customer_name', submittedName);
+    } catch (error) {
+      console.error('Could not remember the customer name on this browser:', error);
+      toast.error('The name is set for this order, but could not be remembered on this browser.');
+    }
+    updateUser({ name: submittedName });
 
     // Synchronize latest in-memory print configuration across active document
     if (currentDoc) {
@@ -700,13 +735,81 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
     setIsTermsModalOpen(true);
   };
 
-  const handleConfirmTermsAndCheckout = () => {
+  const handleConfirmTermsAndCheckout = async () => {
     if (!hasAgreedTerms) {
       toast.error('Please accept the Terms & Conditions to send your print job.');
       return;
     }
-    setIsTermsModalOpen(false);
-    onProceedToCheckout();
+    const email = termsEmailRef.current?.value.trim().toLowerCase() || '';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      toast.error('Choose a saved email suggestion or enter a valid email address to continue.');
+      termsEmailRef.current?.focus();
+      return;
+    }
+
+    setIsSavingTerms(true);
+    try {
+      if (user.isAuthenticated && !user.isGuest) {
+        const { error } = await supabase.from('user_profiles').upsert({
+          id: user.id,
+          name: user.name || email.split('@')[0],
+          surname: user.surname || '',
+          email,
+          phone: user.phone || '',
+          address: user.address || '',
+          avatar_url: user.avatarUrl || '',
+          updated_at: new Date().toISOString()
+        }, { onConflict: 'id' });
+        if (error) {
+          throw new Error(`Could not save your email to your profile: ${error.message}`);
+        }
+        updateUser({ email });
+      }
+
+      const consentSaved = await recordUserConsent({
+        userId: user.isAuthenticated && !user.isGuest ? user.id : undefined,
+        guestId: user.isGuest ? user.id : undefined,
+        consentType: 'terms',
+        status: 'accepted',
+        details: {
+          email,
+          purpose: 'print_order',
+          shopId: selectedEnterprise.id,
+          acceptedAt: new Date().toISOString()
+        }
+      });
+      if (!consentSaved) {
+        throw new Error('Your Terms acceptance could not be saved. Please try again.');
+      }
+
+      try {
+        localStorage.setItem('printon24_customer_email', email);
+        localStorage.setItem('printon24_customer_name', customerName.trim());
+        const savedCookiePreference = localStorage.getItem('printon24_cookie_consent');
+        if (savedCookiePreference) {
+          try {
+            const parsedPreference = JSON.parse(savedCookiePreference);
+            localStorage.setItem('printon24_cookie_consent', JSON.stringify({
+              ...parsedPreference,
+              email
+            }));
+          } catch (error) {
+            console.warn('Could not attach the submitted email to the saved cookie preference:', error);
+          }
+        }
+      } catch (error) {
+        console.error('Your email was saved with the consent, but could not be remembered on this browser:', error);
+        toast.error('Your email was saved for this order, but could not be remembered on this browser.');
+      }
+
+      setIsTermsModalOpen(false);
+      onProceedToCheckout();
+    } catch (error) {
+      console.error('Could not save print Terms acceptance:', error);
+      toast.error(error instanceof Error ? error.message : 'Could not save your email and Terms acceptance.');
+    } finally {
+      setIsSavingTerms(false);
+    }
   };
 
   // Copies Handler: allow up to 3 digits (1 to 999) with live price update
@@ -841,6 +944,28 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
         updatePrintConfig(updates);
       }
     }
+  };
+
+  const handleApplyIdCardPdf = async (pdf: Blob, isXerox: boolean) => {
+    if (!currentDoc) {
+      throw new Error('Select a document in the print queue before saving the ID card PDF.');
+    }
+    await updateDocPdfOutput(currentDoc.id, pdf, {
+      brightness: isXerox ? 8 : 0,
+      contrast: isXerox ? 35 : 0,
+      saturation: isXerox ? -100 : 0,
+      rotation: 0,
+      grayscale: isXerox,
+      cropRatio: 'Original',
+      cropBox: { top: 0, left: 0, width: 100, height: 100 },
+      canvasDimensions: {
+        width: 2480,
+        height: 3508,
+        paperSize: 'A4',
+        orientation: 'Portrait'
+      },
+      fitToPage: true
+    });
   };
 
   // Active print type and sides normalized
@@ -2309,6 +2434,29 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
               </ul>
             </div>
 
+            <div className="block space-y-1.5">
+              <span className="text-xs font-bold text-slate-800">Email for your print order</span>
+              <input
+                id="print-order-email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                required
+                autoFocus
+                ref={termsEmailRef}
+                defaultValue={
+                  user.isAuthenticated && !user.isGuest
+                    ? user.email
+                    : getSavedPrintOrderEmail()
+                }
+                placeholder="Tap to choose a saved email"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#FF1300] focus:ring-2 focus:ring-red-100"
+              />
+              <span className="block text-[10px] leading-relaxed text-slate-500">
+                Tap the field to see email suggestions saved in your browser. This email is required; no PrintOn24 sign-in is needed.
+              </span>
+            </div>
+
             {/* Mandatory Checkbox */}
             <label className="flex items-start gap-2.5 cursor-pointer pt-1">
               <input
@@ -2328,18 +2476,19 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
               <button
                 type="button"
                 onClick={() => setIsTermsModalOpen(false)}
+                disabled={isSavingTerms}
                 className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                onClick={handleConfirmTermsAndCheckout}
-                disabled={!hasAgreedTerms}
+                onClick={() => { void handleConfirmTermsAndCheckout(); }}
+                disabled={!hasAgreedTerms || isSavingTerms}
                 className="flex-1 py-2.5 px-4 rounded-xl bg-[#FF1300] hover:bg-[#E01100] active:scale-95 disabled:opacity-50 disabled:pointer-events-none text-white text-xs font-bold shadow-md shadow-red-500/20 transition-all flex items-center justify-center gap-1.5 font-heading whitespace-nowrap"
               >
                 <Check className="w-4 h-4 shrink-0" />
-                <span>Accept & Send</span>
+                <span>{isSavingTerms ? 'Saving…' : 'Accept & Send'}</span>
               </button>
             </div>
           </div>
@@ -2370,6 +2519,7 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
           onOrientationChange={newOrient => updatePrintConfig({ layout: newOrient })}
           onPageSizeChange={size => updatePrintConfig({ pageSize: size as any })}
           onApply={handleApplyImageEdit}
+          onApplyPdf={handleApplyIdCardPdf}
         />
       )}
       {/* 7. Configuration Validation Modal */}
