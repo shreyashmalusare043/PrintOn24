@@ -3555,25 +3555,13 @@ $pg_schema_restore$;
 
 
 --
--- Name: user_consents Users can view own consents; Type: POLICY; Schema: public; Owner: -
+-- Name: user_consents Authenticated users can view own consents; Type: POLICY; Schema: public; Owner: -
 --
 
-DO $pg_schema_restore$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policy pol
-    JOIN pg_class c ON c.oid = pol.polrelid
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE pol.polname = 'Users can view own consents'
-      AND n.nspname = 'public'
-      AND c.relname = 'user_consents'
-  ) THEN
-    EXECUTE $pg_schema_sql$
-CREATE POLICY "Users can view own consents" ON "public"."user_consents" FOR SELECT TO "authenticated", "anon" USING (true);
-$pg_schema_sql$;
-  END IF;
-END
-$pg_schema_restore$;
+DROP POLICY IF EXISTS "Users can view own consents" ON "public"."user_consents";
+DROP POLICY IF EXISTS "Authenticated users can view own consents" ON "public"."user_consents";
+CREATE POLICY "Authenticated users can view own consents" ON "public"."user_consents"
+  FOR SELECT TO "authenticated" USING ("user_id" = auth.uid()::text);
 
 
 --

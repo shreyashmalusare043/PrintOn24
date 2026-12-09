@@ -1,8 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Cookie, ShieldCheck, X, Check, Settings2 } from 'lucide-react';
-import { saveUserConsent } from '../../services/api';
+import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
+import { recordUserConsent } from '../../services/api';
+import { toast } from 'sonner';
 
 export const CookieConsentBanner: React.FC = () => {
+  const { user } = usePrintPerfect();
   const [isVisible, setIsVisible] = useState(false);
   const [showManageModal, setShowManageModal] = useState(false);
   const [analyticsEnabled, setAnalyticsEnabled] = useState(true);
@@ -21,55 +24,55 @@ export const CookieConsentBanner: React.FC = () => {
     }
   }, []);
 
-  const handleAcceptAll = () => {
+  const persistConsent = async (
+    status: 'accepted' | 'rejected' | 'custom',
+    analytics: boolean,
+    marketing: boolean
+  ) => {
+    let email = user.isAuthenticated && !user.isGuest ? user.email.trim() : '';
     try {
       localStorage.setItem('printon24_cookie_consent', JSON.stringify({
-        status: 'accepted',
+        status,
         essential: true,
-        analytics: true,
-        marketing: true,
+        analytics,
+        marketing,
+        ...(email ? { email } : {}),
         timestamp: new Date().toISOString()
       }));
-      saveUserConsent('guest', 'cookie_consent_all', true).catch(() => {});
     } catch (e) {
-      console.warn('LocalStorage consent save skipped:', e);
+      console.error('Could not save cookie preferences to this browser:', e);
+      toast.error('Could not save your cookie preference on this device.');
     }
+
     setIsVisible(false);
     setShowManageModal(false);
+    const saved = await recordUserConsent({
+      userId: user.isAuthenticated && !user.isGuest ? user.id : undefined,
+      guestId: user.isGuest ? user.id : undefined,
+      consentType: 'cookie',
+      status,
+      details: {
+        essential: true,
+        analytics,
+        marketing,
+        ...(email ? { email } : {})
+      }
+    });
+    if (!saved) {
+      toast.error('Your preference is saved on this browser, but could not be recorded in the database.');
+    }
+  };
+
+  const handleAcceptAll = () => {
+    void persistConsent('accepted', true, true);
   };
 
   const handleRejectAll = () => {
-    try {
-      localStorage.setItem('printon24_cookie_consent', JSON.stringify({
-        status: 'rejected',
-        essential: true,
-        analytics: false,
-        marketing: false,
-        timestamp: new Date().toISOString()
-      }));
-      saveUserConsent('guest', 'cookie_consent_rejected', false).catch(() => {});
-    } catch (e) {
-      console.warn('LocalStorage consent save skipped:', e);
-    }
-    setIsVisible(false);
-    setShowManageModal(false);
+    void persistConsent('rejected', false, false);
   };
 
   const handleSaveCustom = () => {
-    try {
-      localStorage.setItem('printon24_cookie_consent', JSON.stringify({
-        status: 'custom',
-        essential: true,
-        analytics: analyticsEnabled,
-        marketing: marketingEnabled,
-        timestamp: new Date().toISOString()
-      }));
-      saveUserConsent('guest', 'cookie_consent_custom', true).catch(() => {});
-    } catch (e) {
-      console.warn('LocalStorage consent save skipped:', e);
-    }
-    setIsVisible(false);
-    setShowManageModal(false);
+    void persistConsent('custom', analyticsEnabled, marketingEnabled);
   };
 
   if (!isVisible) return null;
