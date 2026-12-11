@@ -801,8 +801,15 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
       // Load remote orders for authenticated user
       getUserOrders(user.id).then(remoteOrders => {
         if (isMounted && remoteOrders.length > 0) {
+          const remoteOrdersById = new Map(remoteOrders.map(order => [order.id, order]));
           setOrders(prev => {
-            const existingIds = new Set(prev.map(o => o.id));
+            const syncedOrders = prev.map(order => {
+              const remoteOrder = remoteOrdersById.get(order.id);
+              return remoteOrder
+                ? { ...order, status: (remoteOrder.orderStatus as OrderStatus) || 'Queued' }
+                : order;
+            });
+            const existingIds = new Set(syncedOrders.map(order => order.id));
             const newOrders: PrintOrder[] = remoteOrders
               .filter(ro => !existingIds.has(ro.id))
               .map(ro => ({
@@ -848,7 +855,14 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
               barcode: `${ro.id}-COPYGO`,
               invoiceId: `INV-${ro.orderNumber}`
             }));
-          return [...newOrders, ...prev];
+          return [...newOrders, ...syncedOrders];
+        });
+        setActiveReceiptOrder(current => {
+          if (!current) return current;
+          const remoteOrder = remoteOrdersById.get(current.id);
+          return remoteOrder
+            ? { ...current, status: (remoteOrder.orderStatus as OrderStatus) || 'Queued' }
+            : current;
         });
       }
     });
@@ -862,8 +876,12 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
         { event: '*', schema: 'public', table: 'print_orders' },
         payload => {
           if (payload.eventType === 'UPDATE' && payload.new) {
+            const orderStatus = payload.new.order_status as OrderStatus;
             setOrders(current =>
-              current.map(o => (o.id === payload.new.id ? { ...o, status: payload.new.order_status } : o))
+              current.map(o => (o.id === payload.new.id ? { ...o, status: orderStatus } : o))
+            );
+            setActiveReceiptOrder(current =>
+              current && current.id === payload.new.id ? { ...current, status: orderStatus } : current
             );
           }
         }
@@ -2731,27 +2749,6 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
       } catch (e) {
         console.warn('Supabase print_orders sync skipped:', e);
       }
-    }
-
-    // Direct progression: Queued -> Completed directly once printed
-    if (!paymentPending) {
-      setTimeout(() => {
-        setOrders(current =>
-          current.map(o => o.id === newOrder.id ? { ...o, status: 'Completed' as const } : o)
-        );
-        const newNotif: AppNotification = {
-          id: `notif_${Date.now()}`,
-          userId: user.id,
-          type: 'print_complete',
-          title: 'Print Completed! 🖨️',
-          message: `${newOrder.document.fileName} is completed and ready at ${newOrder.enterpriseName} counter (Token #${newOrder.tokenNumber}).`,
-          timestamp: 'Just now',
-          read: false,
-          orderId: newOrder.id,
-          enterpriseName: newOrder.enterpriseName
-        };
-        setNotifications(prev => [newNotif, ...prev]);
-      }, 4500);
     }
 
     // For guest users, reset name after placing order so subsequent visits start fresh

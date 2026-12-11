@@ -448,9 +448,9 @@ export const SpecificEnterpriseView: React.FC<SpecificEnterpriseViewProps> = ({
   };
 
   return (
-    <div className="space-y-4 pb-24 px-4 max-w-xl mx-auto select-none">
+    <div className="space-y-4 pb-24 px-4 max-w-xl mx-auto select-none lg:max-w-none lg:px-6 lg:grid lg:grid-cols-12 lg:gap-5 lg:space-y-0">
       {/* 1. Header Navigation */}
-      <div className="flex items-center justify-between pt-1">
+      <div className="flex items-center justify-between pt-1 lg:col-span-12">
         <button
           type="button"
           onClick={onBack}
@@ -466,7 +466,7 @@ export const SpecificEnterpriseView: React.FC<SpecificEnterpriseViewProps> = ({
       </div>
 
       {/* 2. Shop Info Card (Standard Compact Size with Expandable Our Services Dropdown) */}
-      <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-3">
+      <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-3 lg:col-span-12">
         {isLoadingShop ? (
           <div className="py-6 flex items-center justify-center gap-2 text-xs font-semibold text-slate-400">
             <Loader2 className="w-4 h-4 animate-spin text-[#FF1300]" />
@@ -610,7 +610,7 @@ export const SpecificEnterpriseView: React.FC<SpecificEnterpriseViewProps> = ({
 
       {/* 3. Membership Status & Perks Card (Only shown if shopkeeper enabled membership) */}
       {isShopMembershipEnabled && (
-        <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-2.5">
+        <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-2.5 lg:col-span-6">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5 font-heading">
               <CreditCard className="w-4 h-4 text-[#FF1300]" />
@@ -701,7 +701,9 @@ export const SpecificEnterpriseView: React.FC<SpecificEnterpriseViewProps> = ({
         type="button"
         disabled={!canUploadToShop}
         onClick={onOpenUpload}
-        className={`w-full py-3 rounded-2xl ${
+        className={`w-full py-3 rounded-2xl lg:self-start ${
+          isShopMembershipEnabled ? 'lg:col-span-6' : 'lg:col-span-12'
+        } ${
           canUploadToShop
             ? 'bg-[#FF1300] hover:bg-[#E01100] active:scale-95 text-white shadow-red-500/25'
             : 'bg-slate-300 text-slate-600 shadow-none cursor-not-allowed'
@@ -712,7 +714,7 @@ export const SpecificEnterpriseView: React.FC<SpecificEnterpriseViewProps> = ({
       </button>
 
       {/* 5. Receipt History with Clean Aligned Filter Options (User Requirement) */}
-      <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-3">
+      <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-3 lg:col-span-7">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             <FileText className="w-4 h-4 text-[#FF1300]" />
@@ -803,7 +805,7 @@ export const SpecificEnterpriseView: React.FC<SpecificEnterpriseViewProps> = ({
       </div>
 
       {/* 6. Customer Reviews & Feedback Section (User Requirement: "tyacha nanatr tyach section madhe Our Reviews section pahije mean tithe costumer ne dilele feedback show hotil") */}
-      <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-3">
+      <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-3 lg:col-span-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <MessageSquare className="w-4 h-4 text-[#FF1300]" />

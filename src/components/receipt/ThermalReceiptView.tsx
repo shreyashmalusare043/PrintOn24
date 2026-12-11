@@ -274,8 +274,8 @@ Shop link: https://www.printon24.in/shopkeeper/${encodeURIComponent(order.enterp
     }
   };
 
-  // Status progression calculation: simplified directly from Queued to Completed
-  const isCompleted = order.status === 'Completed';
+  // Only show completion after the shop marks the order completed.
+  const isCompleted = order.status.toLowerCase() === 'completed';
 
   return (
     <div className="space-y-4 pb-28 px-4 max-w-lg mx-auto">
@@ -316,7 +316,7 @@ Shop link: https://www.printon24.in/shopkeeper/${encodeURIComponent(order.enterp
             <div className="flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-[#FF1300] shadow-[0_0_8px_#FF1300]" />
               <span className="text-[10px] font-mono tracking-widest text-slate-300 font-bold uppercase">
-                PRINTON24 THERMAL POS-80
+                PRINTON24 POS-80
               </span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -624,7 +624,7 @@ Shop link: https://www.printon24.in/shopkeeper/${encodeURIComponent(order.enterp
             className="w-full py-3 px-4 rounded-xl bg-[#FF1300] hover:bg-[#E01100] active:scale-[0.99] text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-red-500/25 transition-all font-heading"
           >
             <Printer className="w-4 h-4" />
-            <span>{isRetrievingPrint ? 'Retrieving 12-Hour Document...' : 'Go for Print (Terminal Spool)'}</span>
+            <span>{isRetrievingPrint ? 'Retrieving 12-Hour Document...' : 'Go for Print'}</span>
           </button>
         </div>
       </div>

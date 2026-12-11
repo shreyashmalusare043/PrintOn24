@@ -184,7 +184,7 @@ export const CancelledOrdersView: React.FC<CancelledOrdersViewProps> = ({ onBack
   const activeStageIndex = refundStages.findIndex(stage => stage.status === selectedRefundStatus);
 
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-6 px-4 pb-28 pt-5 lg:px-6">
+    <div className="mx-auto w-full max-w-5xl space-y-6 px-4 pb-28 pt-5 lg:max-w-none lg:px-2">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-extrabold text-slate-900">
