@@ -78,7 +78,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   };
 
   return (
-    <header className={`sticky top-0 z-30 w-full backdrop-blur-md pt-2.5 pb-2 px-4 transition-all shadow-[0_4px_16px_rgba(0,0,0,0.04)] border-b border-slate-100 bg-white rounded-br-[50px] ${className}`}>
+    <header className={`sticky top-0 z-30 w-full backdrop-blur-md pt-2.5 pb-2 px-4 transition-all shadow-[0_5px_14px_-3px_rgba(0,0,0,0.12)] border-b border-slate-100 bg-white rounded-br-[50px] ${className}`}>
       {/* Top Utility Row */}
       <div className="flex items-center justify-between gap-3 max-w-lg mx-auto">
         {/* Left: Hamburger + Brand (Only Logo & Name, no slogan) */}
