@@ -1,27 +1,28 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
-  FileText,
-  Crop,
-  RotateCw,
-  Sun,
-  ImagePlus,
-  RotateCcw,
-  ZoomIn,
-  ZoomOut,
-  Maximize2,
   AlignCenter,
-  Trash2,
-  X,
-  Upload,
   Check,
-  Smartphone,
-  Monitor,
   CreditCard,
-  MoreHorizontal
+  Crop,
+  FileText,
+  ImagePlus,
+  Maximize2,
+  Monitor,
+  MoreHorizontal,
+  RotateCcw,
+  RotateCw,
+  Smartphone,
+  Sun,
+  Trash2,
+  Upload,
+  X,
+  ZoomIn,
+  ZoomOut
 } from 'lucide-react';
-import type { ImageEditingState } from '../../types/printperfect';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '../../db/supabase';
+import type { ImageEditingState } from '../../types/printperfect';
+import { autoCropDocument } from '../../utils/autoCropDocument';
 import { IdCardPrintEditor } from './IdCardPrintEditor';
 
 interface ImageEditorModalProps {
@@ -47,6 +48,7 @@ interface ImageEditorModalProps {
 export interface CanvasLayer {
   id: string;
   url: string;
+  originalUrl?: string;
   name: string;
   // Normalized position & dimensions inside printable area [0..100]
   x: number; // percentage from left
@@ -167,6 +169,9 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
     initialOrientation || 'Portrait'
   );
   const [isApplying, setIsApplying] = useState<boolean>(false);
+  const [isAutoCropping, setIsAutoCropping] = useState(false);
+  const autoCropProcessedUrlRef = useRef<string | null>(null);
+  const autoCropInProgressCountRef = useRef(0);
 
   // Sync orientation prop if changed outside
   useEffect(() => {
@@ -184,6 +189,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
     {
       id: 'layer_1',
       url: imageUrl,
+      originalUrl: imageUrl,
       name: fileName || 'Image 1',
       x: 5,
       y: 5,
@@ -215,6 +221,60 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
       prev.map(l => (l.id === (activeLayerId || prev[0]?.id) ? { ...l, ...updates } : l))
     );
   }, [activeLayerId]);
+
+  const autoCropLayer = useCallback(async (
+    layerId: string,
+    sourceUrl: string,
+    fitToPage = true
+  ) => {
+    autoCropInProgressCountRef.current += 1;
+    setIsAutoCropping(true);
+    try {
+      const cropped = await autoCropDocument(sourceUrl);
+      if (!cropped) {
+        toast.info('No clear document edges found; the original image was kept.');
+        return;
+      }
+
+      const bounds = fitToPage
+        ? (() => {
+            const spec = PAGE_SPECS[currentPageSize] || PAGE_SPECS.A4;
+            const canvasW = orientation === 'Landscape' ? spec.printH : spec.printW;
+            const canvasH = orientation === 'Landscape' ? spec.printW : spec.printH;
+            return computeFittedLayerBounds(cropped.width, cropped.height, canvasW, canvasH);
+          })()
+        : {};
+
+      setLayers(prev =>
+        prev.map(layer =>
+          layer.id === layerId && layer.url === sourceUrl
+            ? { ...layer, url: cropped.url, originalUrl: sourceUrl, ...bounds }
+            : layer
+        )
+      );
+      toast.success('Document auto-cropped. Use Reset to restore the original.');
+    } catch (error) {
+      console.error('Automatic document crop failed:', error);
+      toast.info('Automatic crop is unavailable; the original image was kept.');
+    } finally {
+      autoCropInProgressCountRef.current -= 1;
+      setIsAutoCropping(autoCropInProgressCountRef.current > 0);
+    }
+  }, [currentPageSize, orientation]);
+
+  useEffect(() => {
+    if (
+      !isOpen ||
+      !imageUrl ||
+      initialEditing ||
+      autoCropProcessedUrlRef.current === imageUrl
+    ) {
+      return;
+    }
+
+    autoCropProcessedUrlRef.current = imageUrl;
+    void autoCropLayer('layer_1', imageUrl);
+  }, [isOpen, imageUrl, initialEditing, autoCropLayer]);
 
   // Sync prop changes
   useEffect(() => {
@@ -249,6 +309,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
             return [{
               id: 'layer_1',
               url: imageUrl,
+              originalUrl: imageUrl,
               name: fileName || 'Image 1',
               x: bounds.x,
               y: bounds.y,
@@ -273,6 +334,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
               ? {
                   ...l,
                   url: imageUrl,
+                  originalUrl: imageUrl,
                   name: fileName || l.name,
                   x: savedPos ? l.x : bounds.x,
                   y: savedPos ? l.y : bounds.y,
@@ -603,7 +665,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
   }, [activeTab, activeLayer?.id, activeLayer?.width, activeLayer?.height, activeLayer?.x, activeLayer?.y]);
 
   // ==========================================
-  // CROP TAB 8-HANDLE BOX & REAL CROP LOGIC
+  // CROP TAB 12-HANDLE BOX & REAL CROP LOGIC
   // ==========================================
   const [cropBox, setCropBox] = useState<{ x: number; y: number; width: number; height: number }>({
     x: 5,
@@ -612,35 +674,52 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
     height: 90
   });
   const [cropDragging, setCropDragging] = useState<string | null>(null);
+  const cropPointerIdRef = useRef<number | null>(null);
+  const cropPointerTargetRef = useRef<HTMLDivElement | null>(null);
   const cropDragStartRef = useRef<{ clientX: number; clientY: number; box: typeof cropBox }>({
     clientX: 0,
     clientY: 0,
     box: { x: 5, y: 5, width: 90, height: 90 }
   });
 
-  const handleCropMouseDown = (handle: string, e: React.MouseEvent | React.TouchEvent) => {
+  const handleEnterCropMode = () => {
+    if (activeLayer) {
+      const bounds = getDisplayedImageBounds(activeLayer);
+      setCropBox({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height
+      });
+    }
+    setActiveTab('crop');
+  };
+
+  const handleCropPointerDown = (handle: string, e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
     e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    cropPointerIdRef.current = e.pointerId;
+    cropPointerTargetRef.current = e.currentTarget;
     setCropDragging(handle);
-    const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
-    const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
     cropDragStartRef.current = {
-      clientX,
-      clientY,
+      clientX: e.clientX,
+      clientY: e.clientY,
       box: { ...cropBox }
     };
   };
 
-  const handleCropMouseMove = (e: React.MouseEvent | React.TouchEvent) => {
-    if (!cropDragging) return;
-    const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
-    const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
+  const handleCropPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!cropDragging || cropPointerIdRef.current !== e.pointerId) return;
+    e.preventDefault();
 
     const paperRect = paperRef.current?.getBoundingClientRect();
     const paperW = paperRect?.width || 280;
     const paperH = paperRect?.height || 380;
 
-    const dx = ((clientX - cropDragStartRef.current.clientX) / paperW) * 100;
-    const dy = ((clientY - cropDragStartRef.current.clientY) / paperH) * 100;
+    const dx = ((e.clientX - cropDragStartRef.current.clientX) / paperW) * 100;
+    const dy = ((e.clientY - cropDragStartRef.current.clientY) / paperH) * 100;
     const { box } = cropDragStartRef.current;
 
     let newX = box.x;
@@ -653,33 +732,49 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
       newX = Math.max(0, Math.min(100 - box.width, box.x + dx));
       newY = Math.max(0, Math.min(100 - box.height, box.y + dy));
     } else {
-      if (cropDragging.includes('w')) {
+      const movesWest = cropDragging === 'w' || cropDragging.startsWith('w-') ||
+        cropDragging === 'nw' || cropDragging === 'sw';
+      const movesEast = cropDragging === 'e' || cropDragging.startsWith('e-') ||
+        cropDragging === 'ne' || cropDragging === 'se';
+      const movesNorth = cropDragging === 'n' || cropDragging.startsWith('n-') ||
+        cropDragging === 'nw' || cropDragging === 'ne';
+      const movesSouth = cropDragging === 's' || cropDragging.startsWith('s-') ||
+        cropDragging === 'sw' || cropDragging === 'se';
+
+      if (movesWest) {
         const delta = Math.min(dx, box.width - minSize);
         newX = Math.max(0, box.x + delta);
         newW = box.width - (newX - box.x);
       }
-      if (cropDragging.includes('e')) {
+      if (movesEast) {
         newW = Math.max(minSize, Math.min(100 - box.x, box.width + dx));
       }
-      if (cropDragging.includes('n')) {
+      if (movesNorth) {
         const delta = Math.min(dy, box.height - minSize);
         newY = Math.max(0, box.y + delta);
         newH = box.height - (newY - box.y);
       }
-      if (cropDragging.includes('s')) {
+      if (movesSouth) {
         newH = Math.max(minSize, Math.min(100 - box.y, box.height + dy));
       }
     }
 
     setCropBox({
-      x: Math.round(newX),
-      y: Math.round(newY),
-      width: Math.round(newW),
-      height: Math.round(newH)
+      x: Math.round(newX * 10) / 10,
+      y: Math.round(newY * 10) / 10,
+      width: Math.round(newW * 10) / 10,
+      height: Math.round(newH * 10) / 10
     });
   };
 
-  const handleCropMouseUp = () => {
+  const handleCropPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (cropPointerIdRef.current !== e.pointerId) return;
+    const pointerTarget = cropPointerTargetRef.current;
+    if (pointerTarget?.hasPointerCapture(e.pointerId)) {
+      pointerTarget.releasePointerCapture(e.pointerId);
+    }
+    cropPointerIdRef.current = null;
+    cropPointerTargetRef.current = null;
     setCropDragging(null);
   };
 
@@ -885,6 +980,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
       const newLayer: CanvasLayer = {
         id: newId,
         url: dataUrl,
+        originalUrl: dataUrl,
         name: file.name.replace(/\.[^/.]+$/, ''),
         x: slots[slots.length - 1].x,
         y: slots[slots.length - 1].y,
@@ -909,6 +1005,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
       });
 
       setActiveLayerId(newId);
+      void autoCropLayer(newId, dataUrl, false);
       toast.success(`Image added! All ${newCount} images now active on canvas.`);
     };
     reader.readAsDataURL(file);
@@ -956,7 +1053,9 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
 
   // Reset current active layer
   const handleReset = () => {
+    if (isAutoCropping || !activeLayer) return;
     updateActiveLayer({
+      url: activeLayer.originalUrl || activeLayer.url,
       x: 5,
       y: 5,
       width: 90,
@@ -1202,12 +1301,12 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
         </div>
         <button
           type="button"
-          disabled={isApplying}
+          disabled={isApplying || isAutoCropping}
           onClick={handleApplyAllEdits}
           className="flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#FF1300] px-4 text-xs font-bold text-white shadow-md transition hover:bg-[#E01100] disabled:opacity-50 sm:px-5 sm:text-sm"
         >
           <Check className="h-4 w-4" />
-          <span>{isApplying ? 'Saving…' : 'Apply'}</span>
+          <span>{isAutoCropping ? 'Auto-cropping…' : isApplying ? 'Saving…' : 'Apply'}</span>
         </button>
       </header>
 
@@ -1232,7 +1331,11 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
               className="relative bg-white text-slate-900 rounded-xs shadow-2xl border border-slate-300 transition-all select-none overflow-hidden mx-auto my-auto shrink-0"
             >
               {/* Printable boundary guide (subtle dashed line) */}
-              <div className="absolute inset-2 border border-dashed border-red-300 pointer-events-none z-20 opacity-70">
+              <div
+                className={`absolute inset-2 border border-dashed border-red-300 pointer-events-none opacity-70 ${
+                  activeTab === 'crop' ? 'z-[35]' : 'z-20'
+                }`}
+              >
                 <span className="absolute bottom-1 right-1 text-[8px] font-mono text-red-500 font-bold bg-white/80 px-1 rounded">
                   Print Area
                 </span>
@@ -1336,25 +1439,25 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                 );
               })}
 
-              {/* Crop Mode Overlay: 8-handle crop box */}
+              {/* Crop Mode Overlay: 12-handle crop box */}
               {activeTab === 'crop' && (
                 <div
                   className="absolute inset-0 z-30 bg-black/40"
-                  onMouseMove={handleCropMouseMove}
-                  onTouchMove={handleCropMouseMove}
-                  onMouseUp={handleCropMouseUp}
-                  onTouchEnd={handleCropMouseUp}
+                  onPointerMove={handleCropPointerMove}
+                  onPointerUp={handleCropPointerUp}
+                  onPointerCancel={handleCropPointerUp}
+                  style={{ touchAction: 'none' }}
                 >
                   <div
                     style={{
                       left: `${cropBox.x}%`,
                       top: `${cropBox.y}%`,
                       width: `${cropBox.width}%`,
-                      height: `${cropBox.height}%`
+                      height: `${cropBox.height}%`,
+                      touchAction: 'none'
                     }}
-                    onMouseDown={e => handleCropMouseDown('move', e)}
-                    onTouchStart={e => handleCropMouseDown('move', e)}
-                    className="absolute border-2 border-white shadow-[0_0_0_9999px_rgba(0,0,0,0.5)] cursor-move"
+                    onPointerDown={e => handleCropPointerDown('move', e)}
+                    className="absolute touch-none select-none border-2 border-white shadow-[0_0_0_9999px_rgba(0,0,0,0.5)] cursor-move"
                   >
                     {/* Grid Guidelines (Rule of Thirds) */}
                     <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 pointer-events-none opacity-40">
@@ -1369,49 +1472,78 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                       <div />
                     </div>
 
-                    {/* 4 Corner Handles */}
+                    {/* Four corners, four edge centers, and four orientation-aware edge points */}
                     <div
-                      onMouseDown={e => handleCropMouseDown('nw', e)}
-                      onTouchStart={e => handleCropMouseDown('nw', e)}
-                      className="absolute -top-1.5 -left-1.5 w-4 h-4 bg-[#FF1300] border-2 border-white rounded-full cursor-nwse-resize z-40 shadow-xs"
+                      onPointerDown={e => handleCropPointerDown('nw', e)}
+                      className="absolute -top-2 -left-2 h-4 w-4 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-nwse-resize"
                     />
                     <div
-                      onMouseDown={e => handleCropMouseDown('ne', e)}
-                      onTouchStart={e => handleCropMouseDown('ne', e)}
-                      className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-[#FF1300] border-2 border-white rounded-full cursor-nesw-resize z-40 shadow-xs"
+                      onPointerDown={e => handleCropPointerDown('ne', e)}
+                      className="absolute -top-2 -right-2 h-4 w-4 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-nesw-resize"
                     />
                     <div
-                      onMouseDown={e => handleCropMouseDown('sw', e)}
-                      onTouchStart={e => handleCropMouseDown('sw', e)}
-                      className="absolute -bottom-1.5 -left-1.5 w-4 h-4 bg-[#FF1300] border-2 border-white rounded-full cursor-nesw-resize z-40 shadow-xs"
+                      onPointerDown={e => handleCropPointerDown('sw', e)}
+                      className="absolute -bottom-2 -left-2 h-4 w-4 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-nesw-resize"
                     />
                     <div
-                      onMouseDown={e => handleCropMouseDown('se', e)}
-                      onTouchStart={e => handleCropMouseDown('se', e)}
-                      className="absolute -bottom-1.5 -right-1.5 w-4 h-4 bg-[#FF1300] border-2 border-white rounded-full cursor-nwse-resize z-40 shadow-xs"
-                    />
-
-                    {/* 4 Edge Handles */}
-                    <div
-                      onMouseDown={e => handleCropMouseDown('n', e)}
-                      onTouchStart={e => handleCropMouseDown('n', e)}
-                      className="absolute -top-1 left-1/2 -translate-x-1/2 w-6 h-2 bg-[#FF1300] border border-white rounded-full cursor-ns-resize z-40 shadow-xs"
+                      onPointerDown={e => handleCropPointerDown('se', e)}
+                      className="absolute -bottom-2 -right-2 h-4 w-4 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-nwse-resize"
                     />
                     <div
-                      onMouseDown={e => handleCropMouseDown('s', e)}
-                      onTouchStart={e => handleCropMouseDown('s', e)}
-                      className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-6 h-2 bg-[#FF1300] border border-white rounded-full cursor-ns-resize z-40 shadow-xs"
+                      onPointerDown={e => handleCropPointerDown('n', e)}
+                      className="absolute -top-1 left-1/2 h-2 w-6 -translate-x-1/2 touch-none rounded-full border border-white bg-[#FF1300] shadow-xs z-40 cursor-ns-resize"
                     />
                     <div
-                      onMouseDown={e => handleCropMouseDown('w', e)}
-                      onTouchStart={e => handleCropMouseDown('w', e)}
-                      className="absolute -left-1 top-1/2 -translate-y-1/2 w-2 h-6 bg-[#FF1300] border border-white rounded-full cursor-ew-resize z-40 shadow-xs"
+                      onPointerDown={e => handleCropPointerDown('s', e)}
+                      className="absolute -bottom-1 left-1/2 h-2 w-6 -translate-x-1/2 touch-none rounded-full border border-white bg-[#FF1300] shadow-xs z-40 cursor-ns-resize"
                     />
                     <div
-                      onMouseDown={e => handleCropMouseDown('e', e)}
-                      onTouchStart={e => handleCropMouseDown('e', e)}
-                      className="absolute -right-1 top-1/2 -translate-y-1/2 w-2 h-6 bg-[#FF1300] border border-white rounded-full cursor-ew-resize z-40 shadow-xs"
+                      onPointerDown={e => handleCropPointerDown('w', e)}
+                      className="absolute -left-1 top-1/2 h-6 w-2 -translate-y-1/2 touch-none rounded-full border border-white bg-[#FF1300] shadow-xs z-40 cursor-ew-resize"
                     />
+                    <div
+                      onPointerDown={e => handleCropPointerDown('e', e)}
+                      className="absolute -right-1 top-1/2 h-6 w-2 -translate-y-1/2 touch-none rounded-full border border-white bg-[#FF1300] shadow-xs z-40 cursor-ew-resize"
+                    />
+                    {orientation === 'Landscape' ? (
+                      <>
+                        <div
+                          onPointerDown={e => handleCropPointerDown('n-third', e)}
+                          className="absolute -top-1.5 left-1/3 h-3 w-3 -translate-x-1/2 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-ns-resize"
+                        />
+                        <div
+                          onPointerDown={e => handleCropPointerDown('n-two-thirds', e)}
+                          className="absolute -top-1.5 left-2/3 h-3 w-3 -translate-x-1/2 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-ns-resize"
+                        />
+                        <div
+                          onPointerDown={e => handleCropPointerDown('s-third', e)}
+                          className="absolute -bottom-1.5 left-1/3 h-3 w-3 -translate-x-1/2 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-ns-resize"
+                        />
+                        <div
+                          onPointerDown={e => handleCropPointerDown('s-two-thirds', e)}
+                          className="absolute -bottom-1.5 left-2/3 h-3 w-3 -translate-x-1/2 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-ns-resize"
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <div
+                          onPointerDown={e => handleCropPointerDown('w-third', e)}
+                          className="absolute -left-1.5 top-1/3 h-3 w-3 -translate-y-1/2 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-ew-resize"
+                        />
+                        <div
+                          onPointerDown={e => handleCropPointerDown('w-two-thirds', e)}
+                          className="absolute -left-1.5 top-2/3 h-3 w-3 -translate-y-1/2 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-ew-resize"
+                        />
+                        <div
+                          onPointerDown={e => handleCropPointerDown('e-third', e)}
+                          className="absolute -right-1.5 top-1/3 h-3 w-3 -translate-y-1/2 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-ew-resize"
+                        />
+                        <div
+                          onPointerDown={e => handleCropPointerDown('e-two-thirds', e)}
+                          className="absolute -right-1.5 top-2/3 h-3 w-3 -translate-y-1/2 touch-none rounded-full border-2 border-white bg-[#FF1300] shadow-xs z-40 cursor-ew-resize"
+                        />
+                      </>
+                    )}
                   </div>
                 </div>
               )}
@@ -1438,7 +1570,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('crop')}
+                  onClick={handleEnterCropMode}
                   aria-label="Crop"
                   title="Crop"
                   className={`flex min-w-[62px] flex-1 flex-col items-center justify-center gap-1 rounded-xl px-2 py-2 transition-all ${
@@ -1512,10 +1644,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
               </div>
 
               {/* Tab Contents */}
-              <div
-                key={activeTab}
-                className="mb-3 mt-0 max-h-[29dvh] min-h-0 overflow-y-auto space-y-3 animate-in slide-in-from-bottom-2 fade-in duration-300"
-              >
+              <div className="mb-1 mt-0 h-[12dvh] min-h-[64px] max-h-[96px] shrink-0 overflow-y-auto space-y-2">
                 {/* 1. CANVAS TAB: "Selected image placement" div completely removed */}
                 {activeTab === 'canvas' && (
                   <div className="space-y-4 animate-in fade-in-50">
@@ -1587,11 +1716,11 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                       <span className="font-mono text-[#FF1300]">{activeLayer?.rotation ?? 0}°</span>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-3 gap-1">
                       <button
                         type="button"
                         onClick={() => handleRotate(-90)}
-                        className="py-3 px-2 rounded-xl bg-[#17181d] hover:bg-[#22242a] text-xs font-bold text-slate-200 flex flex-col items-center justify-center gap-1.5 border border-white/10 transition-colors"
+                        className="flex flex-col items-center justify-center gap-1 px-1 py-2 text-xs font-semibold text-slate-200 transition-colors hover:text-white"
                       >
                         <RotateCcw className="w-4 h-4 text-slate-300" />
                         <span>-90° CCW</span>
@@ -1600,7 +1729,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRotate(90)}
-                        className="py-3 px-2 rounded-xl bg-[#17181d] hover:bg-[#22242a] text-xs font-bold text-slate-200 flex flex-col items-center justify-center gap-1.5 border border-white/10 transition-colors"
+                        className="flex flex-col items-center justify-center gap-1 px-1 py-2 text-xs font-semibold text-slate-200 transition-colors hover:text-white"
                       >
                         <RotateCw className="w-4 h-4 text-[#FF1300]" />
                         <span>+90° CW</span>
@@ -1609,7 +1738,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRotate(180)}
-                        className="py-3 px-2 rounded-xl bg-[#17181d] hover:bg-[#22242a] text-xs font-bold text-slate-200 flex flex-col items-center justify-center gap-1.5 border border-white/10 transition-colors"
+                        className="flex flex-col items-center justify-center gap-1 px-1 py-2 text-xs font-semibold text-slate-200 transition-colors hover:text-white"
                       >
                         <RotateCw className="w-4 h-4 text-amber-500" />
                         <span>180° Flip</span>
@@ -1699,37 +1828,27 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                       className="hidden"
                     />
 
-                    {/* Image Layers List */}
-                    <div className="space-y-2 max-h-28 overflow-y-auto pr-1">
+                    {/* Image layers shown as a compact horizontal strip */}
+                    <div className="flex items-center gap-3 overflow-x-auto overflow-y-hidden pb-1">
                       {layers.map((layer, index) => {
                         const isSelected = layer.id === activeLayerId;
                         return (
                           <div
                             key={layer.id}
-                            onClick={() => setActiveLayerId(layer.id)}
-                            className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 cursor-pointer transition-all ${
-                              isSelected
-                                ? 'bg-white/10 border-white/30 text-white shadow-xs'
-                                : 'bg-[#121317] border-white/10 text-slate-300 hover:border-white/20'
-                            }`}
+                            className="relative shrink-0"
                           >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="w-9 h-9 rounded-lg bg-slate-800 overflow-hidden shrink-0 border border-white/10">
-                                <img
-                                  src={layer.url}
-                                  alt={layer.name}
-                                  className="w-full h-full object-cover"
-                                />
-                              </div>
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold truncate">
-                                  #{index + 1}: {layer.name}
-                                </p>
-                                <p className="text-[10px] text-slate-500 font-mono">
-                                  [{layer.x.toFixed(0)}%, {layer.y.toFixed(0)}%] • {layer.rotation}°
-                                </p>
-                              </div>
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setActiveLayerId(layer.id)}
+                              aria-label={`Select image ${index + 1}`}
+                              className={`h-12 w-12 overflow-hidden rounded-full border-2 transition-colors ${
+                                isSelected
+                                  ? 'border-[#FF1300] ring-2 ring-[#FF1300]/30'
+                                  : 'border-white/20 hover:border-white/60'
+                              }`}
+                            >
+                              <img src={layer.url} alt="" className="h-full w-full object-cover" />
+                            </button>
 
                             {index > 0 && (
                               <button
@@ -1738,10 +1857,10 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                                   e.stopPropagation();
                                   handleRemoveLayer(layer.id);
                                 }}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-300 hover:bg-red-500/10 transition-colors"
-                                title="Remove Image"
+                                aria-label={`Remove image ${index + 1}`}
+                                className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full border border-white bg-[#FF1300] text-white shadow-sm transition hover:bg-[#E01100]"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="h-3 w-3" />
                               </button>
                             )}
                           </div>
@@ -1784,8 +1903,9 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                     </button>
                     <button
                       type="button"
+                      disabled={isAutoCropping}
                       onClick={handleReset}
-                      className="flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#15161b] px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-white/10"
+                      className="flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#15161b] px-3 py-2 text-xs font-bold text-slate-200 transition hover:bg-white/10 disabled:opacity-50"
                     >
                       <RotateCcw className="h-4 w-4" />
                       Reset edits

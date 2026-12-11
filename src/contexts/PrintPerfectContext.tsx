@@ -25,9 +25,9 @@ import {
   createDatabaseOrder,
   fetchGuestProfileImage,
   fetchShopByTerminalCode,
-  getShopApmSettings,
   getOrCreateUserProfile,
   getPrintShops,
+  getShopApmSettings,
   getShopPrintPricing,
   getUserNotifications,
   getUserOrders,
@@ -60,6 +60,7 @@ import { getPdfPageCount, getPdfPageInfo } from '../utils/pdfPageCount';
 import { getPowerPointSlideCount } from '../utils/powerPointSlideCount';
 import { getShopInitials } from '../utils/shopInitials';
 import { TRANSLATIONS } from '../utils/translations';
+import { isApmSupportedFileName } from '../utils/uploadFileTypes';
 
 const UNSELECTED_ENTERPRISE: PrintEnterprise = {
   id: '',
@@ -96,6 +97,12 @@ interface PriceCalculation {
   grandTotal: number;
   isValid: boolean;
   error?: string;
+}
+
+interface OrderCreationSnapshot {
+  enterprise: PrintEnterprise;
+  priceCalc: PriceCalculation;
+  documentPrices: Record<string, PriceCalculation>;
 }
 
 // Page Range and Custom Range Validation Helpers (Top-level Module Scope)
@@ -423,7 +430,9 @@ interface PrintPerfectContextType {
     paymentDetail?: string,
     customerName?: string,
     orderId?: string,
-    paymentPending?: boolean
+    paymentPending?: boolean,
+    checkoutSnapshot?: OrderCreationSnapshot,
+    customerEmail?: string
   ) => PrintOrder;
   confirmOrderPayment: (
     orderId: string,
@@ -1104,9 +1113,20 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return null;
     }
 
+    if (
+      selectedEnterprise.apmEnabled === true &&
+      selectedEnterprise.softwareServiceEnabled === false &&
+      !isApmSupportedFileName(file.name)
+    ) {
+      toast.error('APM supports PDF, JPG/JPEG, and PNG files only.');
+      return null;
+    }
+
     const rawExt = file.name.split('.').pop()?.toUpperCase() || 'PDF';
     let validExt: UploadedDoc['fileType'] = 'PDF';
-    if (['PDF', 'DOCX', 'DOC', 'XLS', 'XLSX', 'PPT', 'PPTX', 'JPG', 'PNG'].includes(rawExt)) {
+    if (rawExt === 'JPEG') {
+      validExt = 'JPG';
+    } else if (['PDF', 'DOCX', 'DOC', 'XLS', 'XLSX', 'PPT', 'PPTX', 'JPG', 'PNG'].includes(rawExt)) {
       validExt = rawExt as UploadedDoc['fileType'];
     } else if (file.type.includes('image')) {
       validExt = 'JPG';
@@ -2466,31 +2486,34 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
     paymentDetail?: string,
     customerName?: string,
     orderId?: string,
-    paymentPending = false
+    paymentPending = false,
+    checkoutSnapshot?: OrderCreationSnapshot,
+    customerEmail?: string
   ): PrintOrder => {
-    const calc = calculatePrice();
+    const calc = checkoutSnapshot?.priceCalc || calculatePrice();
+    const orderEnterprise = checkoutSnapshot?.enterprise || selectedEnterprise;
     if (!calc.isValid) {
       toast.error(calc.error || 'This shop has no valid price configured for the selected print options.');
       throw new Error(calc.error || 'Shop pricing is unavailable.');
     }
     const tokenNum = `TK-${Math.floor(100 + Math.random() * 900)}`;
     const randomBarcode = printConfig.serviceMode === 'Self-Service'
-      ? `${Math.floor(1000000000 + Math.random() * 9000000000)}-${selectedEnterprise.shortCode}`
+      ? `${Math.floor(1000000000 + Math.random() * 9000000000)}-${orderEnterprise.shortCode}`
       : '';
     const invoiceId = `INV-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
 
     const uniqueTimestamp = Date.now().toString().slice(-4);
     const uniqueRandom = Math.floor(100 + Math.random() * 900);
-    const generatedOrderNumber = `ORD-${uniqueTimestamp}${uniqueRandom}-${selectedEnterprise.shortCode}`;
+    const generatedOrderNumber = `ORD-${uniqueTimestamp}${uniqueRandom}-${orderEnterprise.shortCode}`;
 
     const newOrder: PrintOrder = {
       id: orderId || `ord_${Date.now()}_${uniqueRandom}`,
       orderNumber: generatedOrderNumber,
       tokenNumber: tokenNum,
       userId: user.id,
-      enterpriseId: selectedEnterprise.id,
-      enterpriseName: selectedEnterprise.name,
-      enterpriseAddress: selectedEnterprise.address,
+      enterpriseId: orderEnterprise.id,
+      enterpriseName: orderEnterprise.name,
+      enterpriseAddress: orderEnterprise.address,
       document: currentDoc ? { ...currentDoc } : { id: 'doc_temp', fileName: 'Document.pdf', fileType: 'PDF', fileSizeMb: 0.5, totalPages: 1, uploadedAt: new Date().toISOString() },
       config: { ...printConfig },
       calculatedPages: calc.effectivePages,
@@ -2508,7 +2531,8 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
       createdAt: `${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} • ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`,
       barcode: randomBarcode,
       invoiceId,
-      customerName: (customerName || user.name || '').trim()
+      customerName: (customerName || user.name || '').trim(),
+      customerEmail: customerEmail?.trim() || user.email || ''
     };
 
     // Attach all documents with their respective print configurations to newOrder
@@ -2525,7 +2549,7 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
     newOrder.documents = allDocs.map(d => ({
       ...d,
       printConfig: (d.id === currentDoc?.id ? printConfig : d.printConfig) || printConfig,
-      priceCalc: getDocPrice(d)
+      priceCalc: checkoutSnapshot?.documentPrices[d.id] || getDocPrice(d)
     }));
 
     const updated = [newOrder, ...orders];
@@ -2543,7 +2567,7 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
     }
     setOrders(updated);
-    setActiveReceiptOrder(newOrder);
+    setActiveReceiptOrder(paymentPending ? null : newOrder);
 
     // Clear upload queue for fresh upcoming upload session and reset configurations per Requirement 3
     setUploadedDocs([]);
@@ -2605,12 +2629,12 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
             ...(d.selectedSheet ? { selectedSheet: d.selectedSheet } : {})
           },
           print_segments: printSegments,
-          priceCalc: getDocPrice(d),
+          priceCalc: checkoutSnapshot?.documentPrices[d.id] || getDocPrice(d),
           shopPricingSnapshot: {
-            shopId: selectedEnterprise.id,
-            pricing: selectedEnterprise.pricing
+            shopId: orderEnterprise.id,
+            pricing: orderEnterprise.pricing
           },
-          subtotal: getDocPrice(d).subtotal
+          subtotal: (checkoutSnapshot?.documentPrices[d.id] || getDocPrice(d)).subtotal
         };
       });
 
@@ -2619,8 +2643,8 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
         id: newOrder.id,
         order_number: newOrder.orderNumber,
         user_id: user.id,
-        shop_id: selectedEnterprise.id,
-        shop_name: selectedEnterprise.name,
+        shop_id: orderEnterprise.id,
+        shop_name: orderEnterprise.name,
         service_mode: newOrder.config.serviceMode || 'Counter',
         token_number: tokenNum,
         document_name: allDocs.length > 1
@@ -2643,13 +2667,14 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
         payment_status: newOrder.paymentStatus,
         order_status: newOrder.status,
         customer_name: (customerName || user.name || '').trim(),
+        customer_email: newOrder.customerEmail || null,
         notes: `Customer: ${customerName || user.name} • Token #${tokenNum} • ${newOrder.paymentOptionDetail} • ${allDocs.length} file(s)`
       };
 
       const orderSync = Promise.resolve(
         supabase.from('print_orders').insert(orderPayload).then(async ({ error }) => {
           if (error && (error.code === '23505' || error.message?.includes('duplicate key'))) {
-            const fallbackOrderNum = `ORD-${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 90)}-${selectedEnterprise.shortCode}`;
+            const fallbackOrderNum = `ORD-${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 90)}-${orderEnterprise.shortCode}`;
             console.warn('Duplicate order_number detected, retrying with unique order_number:', fallbackOrderNum);
             const { error: retryError } = await supabase.from('print_orders').insert({
               ...orderPayload,
@@ -2672,7 +2697,7 @@ export const PrintPerfectProvider: React.FC<{ children: React.ReactNode }> = ({ 
           await supabase.from('uploaded_documents').upsert({
             id: doc.id,
             user_id: user.id,
-            shop_id: selectedEnterprise.id,
+            shop_id: orderEnterprise.id,
             order_id: newOrder.id,
             original_file_name: doc.originalFileName || doc.fileName,
             file_name: doc.fileName,

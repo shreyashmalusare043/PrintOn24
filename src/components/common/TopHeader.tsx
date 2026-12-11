@@ -8,13 +8,16 @@ import {
   Globe,
   Menu,
   RotateCcw,
+  Search,
   Store
 } from 'lucide-react';
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
 import { APP_DOWNLOAD_URL } from '../../lib/appLinks';
 import type { Language } from '../../types/printperfect';
+import { isIosDevice } from '../../utils/devicePlatform';
 
+import { filterOnlineShops } from '../../utils/shopDirectorySearch';
 import { getShopInitials } from '../../utils/shopInitials';
 import {
   DropdownMenu,
@@ -26,6 +29,7 @@ import {
 interface TopHeaderProps {
   onOpenDrawer: () => void;
   onOpenNotifications: () => void;
+  onSelectEnterprise?: (enterpriseId: string) => void;
   onSelectEnterpriseModal?: () => void;
   onOpenProfile?: () => void;
   className?: string;
@@ -34,15 +38,16 @@ interface TopHeaderProps {
 export const TopHeader: React.FC<TopHeaderProps> = ({
   onOpenDrawer,
   onOpenNotifications,
+  onSelectEnterprise,
   onSelectEnterpriseModal,
   className = ''
 }) => {
   const {
     user,
-    orders,
     selectedEnterprise,
     hasExplicitlySelectedEnterprise,
     enterprises,
+    isShopOnline,
     selectEnterprise,
     resetEnterpriseSelection,
     unreadNotifCount,
@@ -53,39 +58,24 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     setLanguage(lang);
   };
 
-  // Filter shops per Requirement 5:
-  // - Show only transacted shops from user order history
-  // - QR-scanned / actively connected shop auto-connects and is included
-  // - Hide global list for guests
   const isGuest = !user.isAuthenticated || user.isGuest;
-
-  const transactedEnterpriseIds = new Set(
-    (orders || [])
-      .map(o => o.enterpriseId)
-      .filter(Boolean)
+  const [shopSearch, setShopSearch] = useState('');
+  const displayedShops = useMemo(
+    () => filterOnlineShops(enterprises, shopSearch, isShopOnline),
+    [enterprises, isShopOnline, shopSearch]
   );
-  const transactedEnterpriseNames = new Set(
-    (orders || [])
-      .map(o => o.enterpriseName)
-      .filter(Boolean)
-  );
-
-  const displayedShops = enterprises.filter(ent => {
-    // If currently selected / QR-scanned, keep visible
-    if (hasExplicitlySelectedEnterprise && ent.id === selectedEnterprise.id) {
-      return true;
-    }
-    // If guest, hide all non-connected global shops
-    if (isGuest) {
-      return false;
-    }
-    // For authenticated users, show ONLY shops they have transacted with
-    return transactedEnterpriseIds.has(ent.id) || transactedEnterpriseNames.has(ent.name);
-  });
 
   // Fallback shop image if none is set
   const shopImage = selectedEnterprise.logoUrl || '';
-  const isWeb = !Capacitor.isNativePlatform();
+  const canOfferAppDownload = !Capacitor.isNativePlatform() && !isIosDevice();
+  const [isShopListVisible, setIsShopListVisible] = useState(false);
+  const handleSelectShop = (enterpriseId: string) => {
+    if (onSelectEnterprise) {
+      onSelectEnterprise(enterpriseId);
+      return;
+    }
+    selectEnterprise(enterpriseId);
+  };
 
   return (
     <header className={`sticky top-0 z-30 w-full backdrop-blur-md pt-2.5 pb-2 px-4 transition-all shadow-[0_4px_16px_rgba(0,0,0,0.04)] border-b border-slate-100 bg-white rounded-br-[50px] ${className}`}>
@@ -128,7 +118,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               </span>
             )}
           </button>
-            {isWeb && (
+            {canOfferAppDownload && (
               <a
                 href={APP_DOWNLOAD_URL}
                 download="printon24.apk"
@@ -219,24 +209,42 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               {isGuest ? 'Connected Campus Shop' : 'Your Campus Print Shops'}
             </div>
 
-            {displayedShops.length === 0 ? (
-              <div className="p-3 text-center space-y-1">
-                <Store className="w-5 h-5 mx-auto text-slate-300" />
-                <p className="text-xs font-bold text-slate-700">No Connected Shop</p>
-                <p className="text-[11px] text-slate-400">
-                  {isGuest
-                    ? 'Scan counter QR code to connect with your campus print shop.'
-                    : 'No past transacted shops yet. Scan shop QR code to connect.'}
-                </p>
-              </div>
-            ) : (
-              displayedShops.map(ent => {
+            <button
+              type="button"
+              onClick={() => setIsShopListVisible(visible => !visible)}
+              aria-expanded={isShopListVisible}
+              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-slate-700 transition-colors hover:bg-red-50 hover:text-[#FF1300]"
+            >
+              <Search className="h-4 w-4 shrink-0" />
+              <span>{isShopListVisible ? 'Hide shop list' : 'Show shop list'}</span>
+            </button>
+
+            {isShopListVisible && (
+              <>
+                <div className="relative px-1.5 py-1">
+                  <Search className="pointer-events-none absolute left-4 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={shopSearch}
+                    onChange={event => setShopSearch(event.target.value)}
+                    onKeyDown={event => event.stopPropagation()}
+                    placeholder="Search by shop name, code, or area..."
+                    aria-label="Search print shops by name, code, or area"
+                    className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#FF1300] focus:outline-none focus:ring-2 focus:ring-red-100"
+                  />
+                </div>
+
+                {displayedShops.length === 0 ? (
+                  <div className="p-3 text-center text-xs text-slate-400">
+                    No online shops found.
+                  </div>
+                ) : displayedShops.map(ent => {
                 const entImg = ent.logoUrl || '';
                 const isSelected = hasExplicitlySelectedEnterprise && ent.id === selectedEnterprise.id;
                 return (
                   <DropdownMenuItem
                     key={ent.id}
-                    onClick={() => selectEnterprise(ent.id)}
+                    onClick={() => handleSelectShop(ent.id)}
                     className={`flex items-center justify-between p-2 rounded-xl cursor-pointer ${
                       isSelected ? 'bg-red-50 text-[#FF1300] font-bold' : 'hover:bg-slate-50'
                     }`}
@@ -282,7 +290,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     )}
                   </DropdownMenuItem>
                 );
-              })
+                })}
+              </>
             )}
 
             {/* Reset Option if a shop is active */}

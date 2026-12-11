@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { profileFaqs } from '../../content/profileFeatureContent';
 import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
 import { validatePasswordRules } from '../../lib/authSecurity';
 import type { PrintConfig } from '../../types/printperfect';
@@ -45,7 +46,6 @@ import { DEFAULT_GUEST_PROFILE_PHOTO } from '../../types/printperfect';
 import { formatFullName, sanitizeNameInputs } from '../../utils/nameFormat';
 import { RealMapboxMap } from '../common/RealMapboxMap';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
-import { profileFaqs } from '../../content/profileFeatureContent';
 
 interface ProfileViewProps {
   onOpenSettings?: () => void;
@@ -389,8 +389,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* ======================================================== */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Column: Fixed-Size ATM Membership Card (5 cols on lg) */}
-        <div className="lg:col-span-5 xl:col-span-5 space-y-4">
-          {hasPurchasedMembership ? (
+        {hasPurchasedMembership && (
+          <div className="lg:col-span-5 xl:col-span-5 space-y-4">
             <div className="bg-white rounded-3xl p-5 border border-slate-200/90 shadow-sm space-y-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -536,29 +536,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
               </div>
             </div>
-          ) : (
-            <div className="bg-white rounded-3xl p-5 border border-slate-200/90 shadow-sm space-y-3">
-              <div className="flex items-center gap-2">
-                <CreditCard className="w-4 h-4 text-[#FF1300]" />
-                <h3 className="text-xs font-bold text-slate-900 font-heading">
-                  Print Club Membership
-                </h3>
-              </div>
-              <div className="rounded-2xl p-4 bg-slate-50 border border-slate-200/70 text-center space-y-2">
-                <CreditCard className="w-8 h-8 text-slate-300 mx-auto" />
-                <p className="text-xs font-bold text-slate-700 font-heading">
-                  No Active Memberships Purchased
-                </p>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Visit any partner store page and click to unlock queue priority and get discount.
-                </p>
-              </div>
-            </div>
-          )}
-        </div>
+          </div>
+        )}
 
         {/* Right Column: User Profile Details + Default Preferences (7 cols on lg) */}
-        <div className="lg:col-span-7 xl:col-span-7 space-y-6">
+        <div className={`${hasPurchasedMembership ? 'lg:col-span-7 xl:col-span-7' : 'lg:col-span-12 xl:col-span-12'} space-y-6`}>
           {/* User Profile Card */}
           <div className="bg-white rounded-3xl p-5 border border-slate-200/90 shadow-sm space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -593,7 +575,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border flex items-center gap-1 font-heading ${
                       user.isAuthenticated && !user.isGuest
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                        : 'bg-amber-50 text-amber-700 border-amber-200'
+                        : '-ml-1 bg-amber-600 text-white border-amber-300'
                     }`}>
                       {user.isAuthenticated && !user.isGuest ? (
                         <>
@@ -602,7 +584,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         </>
                       ) : (
                         <>
-                          <User className="w-3 h-3 text-amber-600" />
+                          <User className="w-3 h-3 text-white" />
                           <span>Guest Account</span>
                         </>
                       )}
@@ -664,10 +646,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
             {/* Guest Banner if not authenticated */}
             {(!user.isAuthenticated || user.isGuest) && (
-              <div className="p-3 rounded-2xl bg-amber-50/80 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="p-3 rounded-2xl bg-white border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                  <p className="text-xs text-amber-900 font-medium">
+                  <AlertCircle className="w-4 h-4 text-slate-600 shrink-0" />
+                  <p className="text-xs text-slate-900 font-medium">
                     You are exploring in Guest mode. Sign in or register to sync your address, membership perks, and receipts across devices.
                   </p>
                 </div>

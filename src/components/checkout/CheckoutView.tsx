@@ -17,19 +17,31 @@ import React, { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
 import { supabase } from '../../db/supabase';
+import { getShopPaymentMethodAccess } from '../../lib/shopApmMode';
 import {
   createPayUPaymentViaEdge,
   getShopPrinters,
   recordCounterPaymentViaEdge,
   type ShopPrinterInfo
 } from '../../services/api';
-import { getShopPaymentMethodAccess } from '../../lib/shopApmMode';
 import type { PaymentMethod, PrintOrder } from '../../types/printperfect';
 
 interface CheckoutViewProps {
   onBack: () => void;
   onOrderSuccess: (order: PrintOrder) => void;
 }
+
+const getPrintOrderEmail = (profileEmail?: string) => {
+  if (profileEmail?.trim()) {
+    return profileEmail.trim();
+  }
+  try {
+    return localStorage.getItem('printon24_customer_email')?.trim() || '';
+  } catch (error) {
+    console.warn('Could not read the saved print-order email:', error);
+    return '';
+  }
+};
 
 export const CheckoutView: React.FC<CheckoutViewProps> = ({
   onBack,
@@ -49,14 +61,34 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     user
   } = usePrintPerfect();
 
+  const [checkoutSnapshot] = useState(() => {
+    const checkoutDocs = uploadedDocs.length > 0
+      ? uploadedDocs
+      : currentDoc
+        ? [currentDoc]
+        : [];
+    const documentPrices: Record<string, ReturnType<typeof getDocPrice>> = {};
+    checkoutDocs.forEach(doc => {
+      documentPrices[doc.id] = getDocPrice(doc);
+    });
+
+    return {
+      enterprise: selectedEnterprise,
+      priceCalc,
+      documentPrices,
+      isSelfServiceApmCheckout:
+        selectedEnterprise.apmEnabled === true &&
+        (selectedEnterprise.softwareServiceEnabled === false ||
+          printConfig.serviceMode === 'Self-Service')
+    };
+  });
+  const checkoutPriceCalc = checkoutSnapshot.priceCalc;
+
   // Dynamic Payment Methods from Super Admin Shop Settings
   const [isLoadingPaymentConfig, setIsLoadingPaymentConfig] = useState<boolean>(true);
   const [shopPaymentConfig, setShopPaymentConfig] = useState<string>('counter');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Pay on Counter');
-  const isSelfServiceApmCheckout =
-    selectedEnterprise.apmEnabled === true &&
-    (selectedEnterprise.softwareServiceEnabled === false ||
-      printConfig.serviceMode === 'Self-Service');
+  const isSelfServiceApmCheckout = checkoutSnapshot.isSelfServiceApmCheckout;
 
   const [shopPrintersList, setShopPrintersList] = useState<ShopPrinterInfo[]>([]);
   const [capabilityWarning, setCapabilityWarning] = useState<string | null>(null);
@@ -165,9 +197,15 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       return;
     }
 
-    if (!priceCalc.isValid) {
-      toast.error(priceCalc.error || 'The selected shop has not configured a valid price for this print setup.');
+    if (!checkoutPriceCalc.isValid) {
+      toast.error(checkoutPriceCalc.error || 'The selected shop has not configured a valid price for this print setup.');
       onBack();
+      return;
+    }
+
+    const bookingEmail = getPrintOrderEmail(user.email);
+    if (paymentMethod === 'PayU' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(bookingEmail)) {
+      toast.error('Enter a valid email address for your payment and order updates.');
       return;
     }
 
@@ -189,18 +227,15 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       try {
         const orderId = `ord_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
         const payuRes = await createPayUPaymentViaEdge({
-          amount: priceCalc.grandTotal,
+          amount: checkoutPriceCalc.grandTotal,
           productinfo: `${currentDoc?.fileName || 'Print Job'} - ${selectedEnterprise.name}`,
           firstname: user.name || 'Customer',
-          email: user.email || 'customer@printon24.io',
+          email: bookingEmail,
           phone: user.phone || '9876543210',
           order_id: orderId,
           shop_id: selectedEnterprise.id,
           user_id: user.id,
-          service_mode: selectedEnterprise.apmEnabled === true &&
-            (selectedEnterprise.softwareServiceEnabled === false || printConfig.serviceMode === 'Self-Service')
-            ? 'Self-Service'
-            : undefined,
+          service_mode: isSelfServiceApmCheckout ? 'Self-Service' : undefined,
           return_url: `${window.location.origin}${window.location.pathname}`
         });
 
@@ -233,7 +268,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
           form.appendChild(input);
         });
 
-        createOrder('PayU', 'Payment pending', undefined, orderId, true);
+        createOrder('PayU', 'Payment pending', undefined, orderId, true, checkoutSnapshot, bookingEmail);
         document.body.appendChild(form);
         form.submit();
         form.remove();
@@ -253,18 +288,18 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
     setIsProcessing(true);
     const detail = 'Counter Settlement';
     try {
-      const order = createOrder('Pay on Counter', detail);
+      const order = createOrder('Pay on Counter', detail, undefined, undefined, false, checkoutSnapshot, bookingEmail);
       await recordCounterPaymentViaEdge({
         order_id: order.id,
         user_id: user.id,
         shop_id: selectedEnterprise.id,
-        amount: priceCalc.grandTotal
+        amount: checkoutPriceCalc.grandTotal
       });
       setIsProcessing(false);
       toast.success('Order placed for Pay on Counter! Token generated.');
       onOrderSuccess(order);
     } catch (err) {
-      const order = createOrder('Pay on Counter', detail);
+      const order = createOrder('Pay on Counter', detail, undefined, undefined, false, checkoutSnapshot, bookingEmail);
       setIsProcessing(false);
       toast.success('Order placed for Pay on Counter! Token generated.');
       onOrderSuccess(order);
@@ -362,7 +397,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
             <div className="flex-1 min-w-0">
               <p className="text-xs font-bold text-slate-900 truncate">{currentDoc?.fileName || 'Document'}</p>
               <p className="text-[10px] text-slate-500 mt-0.5">
-                {priceCalc.effectivePages} Pages • {printConfig.copies} {printConfig.copies > 1 ? 'Sets' : 'Set'} • {printConfig.sides} • {printConfig.printType} ({printConfig.pageSize})
+                {checkoutPriceCalc.effectivePages} Pages • {printConfig.copies} {printConfig.copies > 1 ? 'Sets' : 'Set'} • {printConfig.sides} • {printConfig.printType} ({printConfig.pageSize})
               </p>
             </div>
           </div>
@@ -372,7 +407,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
         <div className="grid grid-cols-3 gap-2 text-center pt-2 border-t border-slate-100">
           <div className="bg-slate-50 p-2 rounded-xl">
             <span className="text-[10px] text-slate-400 block font-semibold uppercase">Total Pages</span>
-            <span className="text-sm font-black text-slate-900 font-heading">{priceCalc.effectivePages}</span>
+            <span className="text-sm font-black text-slate-900 font-heading">{checkoutPriceCalc.effectivePages}</span>
           </div>
           <div className="bg-slate-50 p-2 rounded-xl">
             <span className="text-[10px] text-slate-400 block font-semibold uppercase">Total Copies</span>
@@ -381,18 +416,18 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
           <div className="bg-red-50 p-2 rounded-xl border border-red-100">
             <span className="text-[10px] text-[#FF1300] block font-semibold uppercase">Final Total</span>
             <span className="text-sm font-black text-[#FF1300] font-heading">
-              {priceCalc.isValid ? `₹${priceCalc.grandTotal.toFixed(2)}` : '—'}
+              {checkoutPriceCalc.isValid ? `₹${checkoutPriceCalc.grandTotal.toFixed(2)}` : '—'}
             </span>
           </div>
         </div>
 
-        {priceCalc.discount > 0 && (
+        {checkoutPriceCalc.discount > 0 && (
           <div className="flex justify-between py-1 text-emerald-600 text-xs font-bold pt-2 border-t border-slate-100">
             <span className="flex items-center gap-1">
               <Sparkles className="w-3.5 h-3.5" />
               Member Savings ({activeMembership?.discountPercentage}% OFF):
             </span>
-            <span>-₹{priceCalc.discount.toFixed(2)}</span>
+            <span>-₹{checkoutPriceCalc.discount.toFixed(2)}</span>
           </div>
         )}
       </div>
@@ -513,7 +548,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
       <button
         ref={goForPrintButtonRef}
         type="button"
-        disabled={isProcessing || !priceCalc.isValid}
+        disabled={isProcessing || !checkoutPriceCalc.isValid}
         onClick={handleGoForPrint}
         className="w-full py-4 rounded-full bg-[#FF1300] hover:bg-[#E01100] disabled:opacity-75 active:scale-95 text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-xl shadow-red-500/30 transition-all font-heading"
       >
@@ -526,8 +561,8 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
           <>
             <Printer className="w-5 h-5 stroke-[2.2]" />
             <span>
-              {priceCalc.isValid
-                ? `${paymentMethod === 'PayU' ? 'Make Payment' : 'Place Order'} • ₹${priceCalc.grandTotal.toFixed(2)}`
+              {checkoutPriceCalc.isValid
+                ? `${paymentMethod === 'PayU' ? 'Make Payment' : 'Place Order'} • ₹${checkoutPriceCalc.grandTotal.toFixed(2)}`
                 : 'Shop pricing unavailable'}
             </span>
             <ArrowRight className="w-4 h-4" />

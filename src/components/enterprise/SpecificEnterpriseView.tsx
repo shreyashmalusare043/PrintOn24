@@ -35,6 +35,7 @@ import { supabase } from '../../db/supabase';
 import { fetchApprovedShopFeedbacks, submitShopFeedback } from '../../services/api';
 import { openRazorpayCheckout } from '../../services/razorpay';
 import type { MembershipPlan, PrintOrder, ShopReview, ShopService } from '../../types/printperfect';
+import { isOrderReceiptAvailable } from '../../utils/orderPayment';
 import { getShopInitials } from '../../utils/shopInitials';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 
@@ -389,7 +390,7 @@ export const SpecificEnterpriseView: React.FC<SpecificEnterpriseViewProps> = ({
 
   // Filter orders strictly for the logged-in user at this specific enterprise (User Requirement 5)
   const userIsLoggedIn = Boolean(user.isAuthenticated && !user.isGuest);
-  const shopOrders = orders.filter(o => o.enterpriseId === selectedEnterprise.id && (!o.userId || o.userId === user.id));
+  const shopOrders = orders.filter(o => isOrderReceiptAvailable(o) && o.enterpriseId === selectedEnterprise.id && (!o.userId || o.userId === user.id));
 
   // Filtered orders by date
   const filteredOrders = shopOrders.filter(order => {

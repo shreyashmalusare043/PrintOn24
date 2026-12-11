@@ -12,11 +12,13 @@ import {
   RotateCcw,
   Search
 } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
 import { APP_DOWNLOAD_URL } from '../../lib/appLinks';
 import type { Language } from '../../types/printperfect';
 import { DEFAULT_GUEST_PROFILE_PHOTO } from '../../types/printperfect';
+import { isIosDevice } from '../../utils/devicePlatform';
+import { filterOnlineShops } from '../../utils/shopDirectorySearch';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -58,8 +60,13 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
   } = usePrintPerfect();
 
   const [searchVal, setSearchVal] = useState('');
-  const onlineEnterprises = enterprises.filter(enterprise => isShopOnline(enterprise.id));
-  const isWeb = !Capacitor.isNativePlatform();
+  const [isShopListVisible, setIsShopListVisible] = useState(false);
+  const [shopSearch, setShopSearch] = useState('');
+  const onlineEnterprises = useMemo(
+    () => filterOnlineShops(enterprises, shopSearch, isShopOnline),
+    [enterprises, isShopOnline, shopSearch]
+  );
+  const canOfferAppDownload = !Capacitor.isNativePlatform() && !isIosDevice();
   // User Requirement: "switch partenr print shop cha dropdown ahe tithe fisrt alwasy bu defoult madhe konich select karu nko fakt Select Enterprises cha show kar"
   const [hasManuallySelectedShop, setHasManuallySelectedShop] = useState(false);
 
@@ -71,10 +78,11 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
   };
 
   const handleSelectShop = (entId: string) => {
-    selectEnterprise(entId);
     setHasManuallySelectedShop(true);
     if (onSelectEnterprise) {
       onSelectEnterprise(entId);
+    } else {
+      selectEnterprise(entId);
     }
   };
 
@@ -128,7 +136,30 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
             <div className="px-3 py-1.5 text-[11px] font-bold text-slate-400 uppercase tracking-wider font-heading">
               Switch Partner Print Shop
             </div>
-            {onlineEnterprises.map(ent => {
+            <button
+              type="button"
+              onClick={() => setIsShopListVisible(visible => !visible)}
+              aria-expanded={isShopListVisible}
+              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-slate-700 transition-colors hover:bg-red-50 hover:text-[#FF1300]"
+            >
+              <Search className="h-4 w-4 shrink-0" />
+              <span>{isShopListVisible ? 'Hide shop list' : 'Show shop list'}</span>
+            </button>
+            {isShopListVisible && (
+              <div className="relative px-1.5 py-1">
+                <Search className="pointer-events-none absolute left-4 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={shopSearch}
+                  onChange={event => setShopSearch(event.target.value)}
+                  onKeyDown={event => event.stopPropagation()}
+                  placeholder="Search by shop name, code, or area..."
+                  aria-label="Search print shops by name, code, or area"
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#FF1300] focus:outline-none focus:ring-2 focus:ring-red-100"
+                />
+              </div>
+            )}
+            {isShopListVisible && onlineEnterprises.map(ent => {
               const isSelected = hasExplicitlySelectedEnterprise && selectedEnterprise.id === ent.id;
               return (
                 <DropdownMenuItem
@@ -151,9 +182,13 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
                 </DropdownMenuItem>
               );
             })}
-            {onlineEnterprises.length === 0 && (
+            {isShopListVisible && onlineEnterprises.length === 0 && (
               <div className="px-3 py-2 text-xs text-slate-400">
-                {isShopAvailabilityLoading ? 'Checking PrintHub availability...' : 'No PrintHubs are online.'}
+                {isShopAvailabilityLoading
+                  ? 'Checking PrintHub availability...'
+                  : shopSearch.trim()
+                    ? 'No online shops found.'
+                    : 'No PrintHubs are online.'}
               </div>
             )}
 
@@ -184,7 +219,7 @@ export const DesktopHeader: React.FC<DesktopHeaderProps> = ({
             </span>
           )}
         </button>
-        {isWeb && (
+        {canOfferAppDownload && (
           <a
             href={APP_DOWNLOAD_URL}
             download="printon24.apk"

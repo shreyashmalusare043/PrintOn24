@@ -9,7 +9,7 @@ import {
 } from './shopApmMode';
 
 describe('shop APM mode', () => {
-  it('shows the mode selector only when both services and an APM machine mode are enabled', () => {
+  it('shows both modes only when both services and an APM machine mode are enabled', () => {
     expect(getShopServiceModeAccess({
       apmEnabled: true,
       softwareServiceEnabled: true,
@@ -18,7 +18,7 @@ describe('shop APM mode', () => {
       hasApmAccess: true,
       hasSoftwareAccess: true,
       showModeSelector: true,
-      defaultMode: 'Self-Service'
+      defaultMode: 'Counter'
     });
 
     expect(getShopServiceModeAccess({
@@ -34,6 +34,15 @@ describe('shop APM mode', () => {
       softwareServiceEnabled: true,
       apmMachineTypes: ['bw_duplex']
     }).defaultMode).toBe('Counter');
+
+    expect(getShopServiceModeAccess({
+      apmEnabled: true,
+      softwareServiceEnabled: true,
+      apmMachineTypes: []
+    })).toMatchObject({
+      showModeSelector: false,
+      defaultMode: 'Counter'
+    });
   });
 
   it('routes single-service shops to their only enabled mode without a selector', () => {

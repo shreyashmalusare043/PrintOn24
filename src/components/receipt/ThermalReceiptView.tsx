@@ -1,45 +1,87 @@
-import React, { useState, useEffect, useRef } from 'react';
+import html2canvas from 'html2canvas';
 import JsBarcode from 'jsbarcode';
 import {
-  Printer,
-  Copy,
-  CheckCircle2,
-  Download,
-  Share2,
-  Scissors,
   ArrowLeft,
-  Clock,
-  Sparkles,
-  ExternalLink,
   Building2,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Download,
+  ExternalLink,
+  Printer,
+  RotateCcw,
+  Scissors,
+  Share2,
+  Sparkles,
   Volume2,
   VolumeX,
-  RotateCcw
+  X
 } from 'lucide-react';
-import type { PrintOrder } from '../../types/printperfect';
-import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
-import { printerAudio } from '../../utils/printerAudio';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
+import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
+import type { PrintOrder } from '../../types/printperfect';
+import { printerAudio } from '../../utils/printerAudio';
 
 interface ThermalReceiptViewProps {
   order: PrintOrder;
   onBackToHome: () => void;
   onNewPrint: () => void;
+  autoDownload?: boolean;
+}
+
+async function downloadReceiptPng(receiptElement: HTMLElement, orderNumber: string): Promise<void> {
+  await document.fonts.ready;
+  const canvas = await html2canvas(receiptElement, {
+    backgroundColor: '#FAFBFD',
+    scale: 2,
+    useCORS: true,
+    logging: false,
+    onclone: (_document, clonedReceipt) => {
+      const subtitle = clonedReceipt.querySelector<HTMLElement>('[data-receipt-shop-subtitle]');
+      if (subtitle) {
+        subtitle.style.lineHeight = '1.6';
+        subtitle.style.paddingBottom = '2px';
+        subtitle.style.overflow = 'visible';
+        subtitle.style.whiteSpace = 'normal';
+      }
+    }
+  });
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(image => {
+      if (image) resolve(image);
+      else reject(new Error('Could not create the receipt PNG.'));
+    }, 'image/png');
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `printon24-receipt-${orderNumber.replace(/[^a-zA-Z0-9_-]/g, '-')}.png`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({
   order,
   onBackToHome,
-  onNewPrint
+  onNewPrint,
+  autoDownload = false
 }) => {
   const { user, retrieveDocumentForPrint } = usePrintPerfect();
   const [isPrinting, setIsPrinting] = useState(true);
   const [isTorn, setIsTorn] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [isRetrievingPrint, setIsRetrievingPrint] = useState(false);
+  const [isBarcodeFullScreen, setIsBarcodeFullScreen] = useState(false);
   const [printAnimationKey, setPrintAnimationKey] = useState(1);
   const barcodeRef = useRef<SVGSVGElement>(null);
+  const fullScreenBarcodeRef = useRef<SVGSVGElement>(null);
+  const fullScreenCloseButtonRef = useRef<HTMLButtonElement>(null);
+  const barcodeButtonRef = useRef<HTMLButtonElement>(null);
+  const receiptRef = useRef<HTMLDivElement>(null);
   const isSelfServiceOrder = order.config.serviceMode === 'Self-Service';
+  const autoDownloadedOrderId = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isSelfServiceOrder || !barcodeRef.current) return;
@@ -51,6 +93,64 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({
       margin: 0
     });
   }, [isSelfServiceOrder, order.tokenNumber]);
+
+  useEffect(() => {
+    if (!isBarcodeFullScreen || !isSelfServiceOrder || !fullScreenBarcodeRef.current) return;
+    JsBarcode(fullScreenBarcodeRef.current, order.tokenNumber, {
+      format: 'CODE128',
+      displayValue: false,
+      height: 140,
+      width: 3,
+      margin: 12
+    });
+  }, [isBarcodeFullScreen, isSelfServiceOrder, order.tokenNumber]);
+
+  useEffect(() => {
+    if (!isBarcodeFullScreen) return;
+
+    const previousBodyOverflow = document.body.style.overflow;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsBarcodeFullScreen(false);
+      }
+    };
+
+    document.body.style.overflow = 'hidden';
+    fullScreenCloseButtonRef.current?.focus();
+    window.addEventListener('keydown', closeOnEscape);
+
+    return () => {
+      document.body.style.overflow = previousBodyOverflow;
+      window.removeEventListener('keydown', closeOnEscape);
+      barcodeButtonRef.current?.focus();
+    };
+  }, [isBarcodeFullScreen]);
+
+  useEffect(() => {
+    if (!autoDownload || autoDownloadedOrderId.current === order.id) return;
+
+    const storageKey = `printon24_receipt_png_downloaded_${order.id}`;
+    if (localStorage.getItem(storageKey) === 'true') return;
+
+    autoDownloadedOrderId.current = order.id;
+    const timer = window.setTimeout(() => {
+      const receiptElement = receiptRef.current;
+      if (!receiptElement) {
+        autoDownloadedOrderId.current = null;
+        console.error('Automatic receipt PNG download failed: receipt element was not available.');
+        return;
+      }
+
+      void downloadReceiptPng(receiptElement, order.orderNumber).then(() => {
+        localStorage.setItem(storageKey, 'true');
+      }).catch(error => {
+        autoDownloadedOrderId.current = null;
+        console.error('Automatic receipt PNG download failed:', error);
+        toast.error('The receipt was created, but its automatic download failed. Use Download to save it.');
+      });
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [autoDownload, order.id, order.orderNumber]);
 
   // Exact online payment verification logic per requirements:
   // "Pay on Counter" -> NO "PAID" stamp (shows "PAY ON COUNTER • PENDING PAYMENT")
@@ -111,83 +211,19 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({
     toast.info('Re-dispensing thermal receipt from machine...');
   };
 
-  const handleDownloadPdf = async () => {
-    // Generate clean printable receipt
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      toast.error('Popups blocked. Please allow popups to download receipt PDF.');
+  const handleDownloadReceiptImage = async () => {
+    if (!receiptRef.current) {
+      toast.error('The receipt is not ready to download yet. Please try again.');
       return;
     }
-    let barcodeDataUrl = '';
-    if (isSelfServiceOrder) {
-      try {
-        const barcodeSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        JsBarcode(barcodeSvg, order.tokenNumber, {
-          format: 'CODE128',
-          displayValue: false,
-          height: 48,
-          width: 2,
-          margin: 0
-        });
-        barcodeDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(barcodeSvg))}`;
-      } catch (error) {
-        console.error('Failed to generate token barcode for receipt:', error);
-        printWindow.close();
-        toast.error('Could not generate the token barcode.');
-        return;
-      }
+
+    try {
+      await downloadReceiptPng(receiptRef.current, order.orderNumber);
+      toast.success('Thermal receipt downloaded as PNG.');
+    } catch (error) {
+      console.error('Could not download the thermal receipt image:', error);
+      toast.error('Could not download the receipt image. Please try again.');
     }
-    const receiptHtml = `
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <title>printOn24 Receipt - Token #${order.tokenNumber}</title>
-          <style>
-            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 24px; max-width: 400px; margin: auto; color: #1e293b; }
-            .header { text-align: center; border-bottom: 2px dashed #cbd5e1; padding-bottom: 16px; margin-bottom: 16px; }
-            .logo { height: 36px; margin-bottom: 8px; }
-            .token { font-size: 24px; font-weight: 900; color: #FF1300; margin: 8px 0; }
-            .row { display: flex; justify-content: space-between; margin: 6px 0; font-size: 13px; }
-            .bold { font-weight: bold; }
-            .footer { border-top: 2px dashed #cbd5e1; padding-top: 16px; margin-top: 16px; text-align: center; font-size: 11px; color: #64748b; }
-            .order-code { text-align: center; margin: 16px 0; font-size: 11px; font-family: monospace; }
-            .order-code img { display: block; max-width: 100%; height: 48px; margin: 0 auto 6px; }
-          </style>
-        </head>
-        <body>
-          <div class="header">
-            <img src="https://miaoda-edit-image.s3cdn.medo.dev/epyrkfdiozk1/IMG-ewtql3b6vf28.png" class="logo" alt="printOn24" />
-            <h3 style="margin:4px 0;">${order.enterpriseName}</h3>
-            <p style="margin:2px 0; font-size: 12px; color: #64748b;">${order.enterpriseAddress}</p>
-            <div class="token">TOKEN #${order.tokenNumber}</div>
-            <div style="font-size: 11px; color: #64748b;">Invoice ID: ${order.invoiceId} • Date: ${order.createdAt}</div>
-          </div>
-          <div class="row"><span class="bold">Customer:</span><span>${(order.customerName || user.name || 'Guest Customer')}</span></div>
-          <div class="row"><span class="bold">Document:</span><span>${order.document?.fileName || 'Print Document'}</span></div>
-          <div class="row"><span class="bold">Configuration:</span><span>${order.config.printType} • ${order.config.sides} • ${order.config.pageSize}</span></div>
-          <div class="row"><span class="bold">Total Pages:</span><span>${order.calculatedPages} pages</span></div>
-          <div class="row"><span class="bold">Total Copies:</span><span>${order.config.copies}</span></div>
-          <div class="row"><span class="bold">Payment Method:</span><span>${order.paymentMethod} (${order.paymentStatus})</span></div>
-          <div class="row" style="font-size: 16px; font-weight: 900; color: #FF1300; margin-top: 12px; border-top: 1px solid #e2e8f0; padding-top: 8px;">
-            <span>Grand Total:</span><span>₹${order.grandTotal.toFixed(2)}</span>
-          </div>
-          ${isSelfServiceOrder ? `<div class="order-code">
-            <img src="${barcodeDataUrl}" alt="Token ID barcode" />
-            <strong>TOKEN ID: ${order.tokenNumber}</strong>
-          </div>` : ''}
-          <div class="footer">
-            <p>Thank you for printing with printOn24!</p>
-            <p>Please present this digital receipt or Token at the shop counter.</p>
-          </div>
-          <script>
-            window.onload = function() { window.print(); }
-          </script>
-        </body>
-      </html>
-    `;
-    printWindow.document.write(receiptHtml);
-    printWindow.document.close();
-    toast.success('Receipt prepared for PDF Download / Print!');
   };
 
   const handleCopyReceiptInfo = () => {
@@ -315,14 +351,14 @@ Shop link: https://www.printon24.in/shopkeeper/${encodeURIComponent(order.enterp
             }`}
           >
             {/* The Thermal Paper Container */}
-            <div className="bg-[#FAFBFD] border-x border-slate-200 shadow-xl px-5 pt-6 pb-6 relative text-slate-800 font-sans">
+            <div ref={receiptRef} className="bg-[#FAFBFD] border-x border-slate-200 shadow-xl px-5 pt-6 pb-6 relative text-slate-800 font-sans">
               {/* Top Shop Branding & Logo */}
               <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 pb-3">
                 <div>
                   <h3 className="text-xs font-black tracking-wider uppercase text-slate-900 font-mono">
                     {order.enterpriseName}
                   </h3>
-                  <p className="text-[10px] text-slate-500 uppercase tracking-wide font-mono mt-0.5">
+                  <p data-receipt-shop-subtitle className="text-[10px] text-slate-500 uppercase tracking-wide font-mono mt-0.5">
                     DIGITAL SERVICES RECEIPT
                   </p>
                   <p className="text-[9px] text-slate-400 font-mono truncate max-w-[200px]">
@@ -456,12 +492,18 @@ Shop link: https://www.printon24.in/shopkeeper/${encodeURIComponent(order.enterp
               </div>
 
               {isSelfServiceOrder && (
-                <div className="pt-1 flex flex-col items-center justify-center">
+                <button
+                  ref={barcodeButtonRef}
+                  type="button"
+                  onClick={() => setIsBarcodeFullScreen(true)}
+                  aria-label={`View full-screen barcode for token ${order.tokenNumber}`}
+                  className="mx-auto mt-1 flex cursor-zoom-in flex-col items-center justify-center border-0 bg-transparent p-0 appearance-none"
+                >
                   <svg ref={barcodeRef} role="img" aria-label={`Barcode for token ${order.tokenNumber}`} />
-                  <p className="text-[10px] font-mono font-bold tracking-widest text-slate-600 mt-1">
+                  <span className="mt-1 text-[10px] font-mono font-bold tracking-widest text-slate-600">
                     TOKEN ID: {order.tokenNumber}
-                  </p>
-                </div>
+                  </span>
+                </button>
               )}
 
               {/* Perforated Jagged Sawtooth Tear Edge at Bottom */}
@@ -491,7 +533,7 @@ Shop link: https://www.printon24.in/shopkeeper/${encodeURIComponent(order.enterp
 
         <button
           type="button"
-          onClick={handleDownloadPdf}
+          onClick={handleDownloadReceiptImage}
           className="min-h-10 py-2 px-1 rounded-xl bg-white hover:bg-slate-50 active:scale-95 text-slate-700 text-[10px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-colors border border-slate-200 shadow-xs font-heading text-center"
         >
           <Download className="w-3.5 h-3.5 text-[#FF1300] shrink-0" />
@@ -595,6 +637,39 @@ Shop link: https://www.printon24.in/shopkeeper/${encodeURIComponent(order.enterp
       >
         Print Another Document
       </button>
+      {isBarcodeFullScreen && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Barcode for token ${order.tokenNumber}`}
+          className="fixed inset-0 z-[9999] flex h-[100dvh] flex-col bg-white text-black"
+        >
+          <div className="flex justify-end p-4">
+            <button
+              ref={fullScreenCloseButtonRef}
+              type="button"
+              onClick={() => setIsBarcodeFullScreen(false)}
+              aria-label="Close full-screen barcode"
+              title="Close"
+              className="flex h-11 w-11 items-center justify-center rounded-full border border-slate-300 bg-white text-black shadow-sm hover:bg-slate-100"
+            >
+              <X className="h-6 w-6" />
+            </button>
+          </div>
+          <div className="flex flex-1 flex-col items-center justify-center px-5 pb-12">
+            <svg
+              ref={fullScreenBarcodeRef}
+              role="img"
+              aria-label={`Barcode for token ${order.tokenNumber}`}
+              className="h-auto w-full max-w-[900px]"
+            />
+            <p className="mt-8 font-mono text-lg font-bold tracking-wider text-black">
+              TOKEN ID: {order.tokenNumber}
+            </p>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 };

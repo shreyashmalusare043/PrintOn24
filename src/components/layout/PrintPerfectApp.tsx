@@ -8,6 +8,8 @@ import { type AndroidPermissionName, AppPermissions } from '../../native/appPerm
 import { type SharedFile, SharedFiles, type SharedFilesResult } from '../../native/sharedFiles';
 import { verifyPayUPaymentViaEdge } from '../../services/api';
 import type { PrintOrder } from '../../types/printperfect';
+import { isIosDevice } from '../../utils/devicePlatform';
+import { isOrderReceiptAvailable } from '../../utils/orderPayment';
 import { AuthModal } from '../auth/AuthModal';
 import { CheckoutView } from '../checkout/CheckoutView';
 import { AppDownloadSuggestionModal } from '../common/AppDownloadSuggestionModal';
@@ -26,6 +28,7 @@ import { DesktopHomeView } from '../home/DesktopHomeView';
 import { HomeView } from '../home/HomeView';
 import { ShortViewReceiptModal } from '../home/ShortViewReceiptModal';
 import { AboutUsView } from '../pages/AboutUsView';
+import { CancelledOrdersView } from '../pages/CancelledOrdersView';
 import { CareersView } from '../pages/CareersView';
 import { ContactUsView } from '../pages/ContactUsView';
 import { FeedbackView } from '../pages/FeedbackView';
@@ -47,6 +50,7 @@ import { DesktopHeader } from './DesktopHeader';
 import { DesktopSidebar } from './DesktopSidebar';
 
 const handledShopUrls = new Set<string>();
+const POST_AUTH_VIEW_KEY = 'printon24_post_auth_view';
 
 interface PaymentFailureDetails {
   txnid: string;
@@ -65,6 +69,7 @@ type ActiveView =
   | 'report'
   | 'profile'
   | 'my_receipts'
+  | 'cancelled_orders'
   | 'start_business'
   | 'about_us'
   | 'privacy_policy'
@@ -99,15 +104,17 @@ const PrintPerfectAppContent: React.FC = () => {
   const startsOnPrivatePrivacyRoute = /^\/app\/privacy\/?$/i.test(window.location.pathname);
   const startsOnPrivateTermsRoute = /^\/app\/(?:terms|terms-and-conditions)\/?$/i.test(window.location.pathname);
   const startsOnPrivateSettingsRoute = /^\/app\/settings\/?$/i.test(window.location.pathname);
+  const shouldReturnToCancelledOrders = sessionStorage.getItem(POST_AUTH_VIEW_KEY) === 'cancelled_orders';
   const paymentStatusOnLoad = new URLSearchParams(window.location.search).get('payment_status');
   const isPayUReturn = paymentStatusOnLoad === 'success' || paymentStatusOnLoad === 'failed';
-  const initialView: ActiveView = isPayUReturn ? 'payment_return' : startsOnUploadRoute ? 'upload' : startsOnScanRoute ? 'scan' : startsOnPrivateReportRoute ? 'report' : startsOnPrivatePrivacyRoute ? 'privacy_policy' : startsOnPrivateTermsRoute ? 'terms_conditions' : startsOnPrivateSettingsRoute ? 'settings' : 'home';
+  const initialView: ActiveView = shouldReturnToCancelledOrders ? 'cancelled_orders' : isPayUReturn ? 'payment_return' : startsOnUploadRoute ? 'upload' : startsOnScanRoute ? 'scan' : startsOnPrivateReportRoute ? 'report' : startsOnPrivatePrivacyRoute ? 'privacy_policy' : startsOnPrivateTermsRoute ? 'terms_conditions' : startsOnPrivateSettingsRoute ? 'settings' : 'home';
   const [activeTab, setActiveTab] = useState<TabType>(startsOnUploadRoute ? 'upload' : startsOnPrivateReportRoute ? 'report' : 'home');
   const [currentView, setCurrentView] = useState<ActiveView>(initialView);
+  const [autoDownloadReceiptOrderId, setAutoDownloadReceiptOrderId] = useState<string | null>(null);
   const [preserveUploadSessionOnMount, setPreserveUploadSessionOnMount] = useState(false);
   const [paymentFailure, setPaymentFailure] = useState<PaymentFailureDetails | null>(null);
   const [isAppDownloadSuggestionOpen, setIsAppDownloadSuggestionOpen] = useState(false);
-  const isWeb = !Capacitor.isNativePlatform();
+  const canOfferAppDownload = !Capacitor.isNativePlatform() && !isIosDevice();
 
   // Modals state
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -121,18 +128,24 @@ const PrintPerfectAppContent: React.FC = () => {
   const handledSharePayloads = React.useRef(new Set<string>());
   const handledPayUReturn = React.useRef<string | null>(null);
 
+  useEffect(() => {
+    if (shouldReturnToCancelledOrders) {
+      sessionStorage.removeItem(POST_AUTH_VIEW_KEY);
+    }
+  }, [shouldReturnToCancelledOrders]);
+
   const openAppDownloadSuggestion = useCallback(() => {
-    if (isWeb && localStorage.getItem(APP_DOWNLOAD_SUGGESTION_KEY) !== 'true') {
+    if (canOfferAppDownload && localStorage.getItem(APP_DOWNLOAD_SUGGESTION_KEY) !== 'true') {
       setIsAppDownloadSuggestionOpen(true);
     }
-  }, [isWeb]);
+  }, [canOfferAppDownload]);
 
   const scheduleAppDownloadSuggestion = useCallback(() => {
     window.setTimeout(openAppDownloadSuggestion, 6000);
   }, [openAppDownloadSuggestion]);
 
   useEffect(() => {
-    if (!isWeb || localStorage.getItem(APP_DOWNLOAD_SUGGESTION_KEY) === 'true') return;
+    if (!canOfferAppDownload || localStorage.getItem(APP_DOWNLOAD_SUGGESTION_KEY) === 'true') return;
 
     const params = new URLSearchParams(window.location.search);
     const isShopLanding =
@@ -143,7 +156,7 @@ const PrintPerfectAppContent: React.FC = () => {
 
     const timeout = window.setTimeout(openAppDownloadSuggestion, 800);
     return () => window.clearTimeout(timeout);
-  }, [isWeb, openAppDownloadSuggestion]);
+  }, [canOfferAppDownload, openAppDownloadSuggestion]);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== 'android') return;
@@ -323,6 +336,7 @@ const PrintPerfectAppContent: React.FC = () => {
               toast.error(`Payment completed, but the order could not be saved. Contact support with transaction ID ${txnid}.`);
             }
             setActiveReceiptOrder(confirmation.order);
+            setAutoDownloadReceiptOrderId(confirmation.order.id);
             setCurrentView('thermal_receipt');
             scheduleAppDownloadSuggestion();
           })();
@@ -387,14 +401,29 @@ const PrintPerfectAppContent: React.FC = () => {
     setCurrentView('specific_enterprise');
   };
 
+  const handleHeaderShopSelect = (enterpriseId: string) => {
+    selectEnterprise(enterpriseId);
+    setActiveTab('upload');
+    setCurrentView('upload');
+  };
+
   // View short receipt popup
   const handleViewShortReceipt = (order: PrintOrder) => {
+    if (!isOrderReceiptAvailable(order)) {
+      toast.error('Online payment is not confirmed yet. A receipt is not available.');
+      return;
+    }
     setShortReceiptOrder(order);
   };
 
   // Open full thermal receipt
   const handleOpenFullThermalReceipt = (order: PrintOrder) => {
+    if (!isOrderReceiptAvailable(order)) {
+      toast.error('Online payment is not confirmed yet. A receipt is not available.');
+      return;
+    }
     setActiveReceiptOrder(order);
+    setAutoDownloadReceiptOrderId(null);
     setCurrentView('thermal_receipt');
   };
 
@@ -416,6 +445,9 @@ const PrintPerfectAppContent: React.FC = () => {
       case 'receipts':
       case 'my_receipts':
         setCurrentView('my_receipts');
+        break;
+      case 'cancelled_orders':
+        setCurrentView('cancelled_orders');
         break;
       case 'memberships':
         setCurrentView('profile');
@@ -487,6 +519,8 @@ const PrintPerfectAppContent: React.FC = () => {
               ? 'upload'
               : currentView === 'my_receipts'
               ? 'receipts'
+              : currentView === 'cancelled_orders'
+              ? 'cancelled_orders'
               : currentView === 'report'
               ? 'reports'
               : currentView === 'profile'
@@ -511,7 +545,7 @@ const PrintPerfectAppContent: React.FC = () => {
               setCurrentView('profile');
               setActiveTab('profile');
             }}
-            onSelectEnterprise={handleSelectEnterprise}
+            onSelectEnterprise={handleHeaderShopSelect}
             onNavigate={(view) => {
               setCurrentView(view);
               if (['home', 'upload', 'receipts', 'profile'].includes(view)) {
@@ -527,6 +561,7 @@ const PrintPerfectAppContent: React.FC = () => {
             <TopHeader
               onOpenDrawer={() => setIsDrawerOpen(true)}
               onOpenNotifications={() => setIsNotificationsOpen(true)}
+              onSelectEnterprise={handleHeaderShopSelect}
               onSelectEnterpriseModal={() => setIsAllEnterprisesOpen(true)}
               className="md:hidden sticky top-0 z-50 bg-white/95 backdrop-blur-sm border-solid border-[#ffffff] border-[0px] border-[transparent]" />
           </div>
@@ -691,6 +726,7 @@ const PrintPerfectAppContent: React.FC = () => {
               }}
               onOrderSuccess={order => {
                 setActiveReceiptOrder(order);
+                setAutoDownloadReceiptOrderId(order.id);
                 setCurrentView('thermal_receipt');
                 scheduleAppDownloadSuggestion();
               }}
@@ -701,11 +737,14 @@ const PrintPerfectAppContent: React.FC = () => {
           {currentView === 'thermal_receipt' && activeReceiptOrder && (
             <ThermalReceiptView
               order={activeReceiptOrder}
+              autoDownload={autoDownloadReceiptOrderId === activeReceiptOrder.id}
               onBackToHome={() => {
+                setAutoDownloadReceiptOrderId(null);
                 setActiveTab('home');
                 setCurrentView('home');
               }}
               onNewPrint={() => {
+                setAutoDownloadReceiptOrderId(null);
                 setActiveTab('upload');
                 setCurrentView('upload');
               }}
@@ -732,6 +771,13 @@ const PrintPerfectAppContent: React.FC = () => {
                 setActiveTab('upload');
                 setCurrentView('upload');
               }}
+            />
+          )}
+
+          {currentView === 'cancelled_orders' && (
+            <CancelledOrdersView
+              onBackToHome={() => handleNavigatePage('home')}
+              onAuthenticated={() => setCurrentView('cancelled_orders')}
             />
           )}
 
@@ -832,7 +878,10 @@ const PrintPerfectAppContent: React.FC = () => {
       {/* Global Authentication Modal for Protected Actions */}
       <AuthModal
         isOpen={isAuthModalOpen}
-        onClose={closeAuthModal}
+        onClose={() => {
+          sessionStorage.removeItem(POST_AUTH_VIEW_KEY);
+          closeAuthModal();
+        }}
         title={authModalTitle}
         subtitle={authModalSubtitle}
       />

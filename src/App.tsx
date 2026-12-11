@@ -2,7 +2,6 @@ import React from 'react';
 import { PrintPerfectProvider } from './contexts/PrintPerfectContext';
 import { PrintPerfectApp } from './components/layout/PrintPerfectApp';
 import { ChromePdfPreviewView } from './components/preview/ChromePdfPreviewView';
-import { Toaster } from './components/ui/sonner';
 import { PublicVendorPage } from './pages/PublicVendorPage';
 import { PublicPrintReportsPage } from './pages/PublicPrintReportsPage';
 import { PublicAboutPage } from './pages/PublicAboutPage';
@@ -28,7 +27,6 @@ const App: React.FC = () => {
     return (
       <PrintPerfectProvider>
         <ChromePdfPreviewView />
-        <Toaster position="top-center" />
       </PrintPerfectProvider>
     );
   }
@@ -70,7 +68,6 @@ const App: React.FC = () => {
   return (
     <PrintPerfectProvider>
       <PrintPerfectApp />
-      <Toaster position="top-center" />
     </PrintPerfectProvider>
   );
 };

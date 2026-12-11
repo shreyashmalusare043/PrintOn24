@@ -42,7 +42,7 @@ import { fetchUploadPageAds, getShopAvailablePaperSizes, getShopPaperPricingDeta
 import type { CustomPageRangeRule, ImageEditingState, UploadedDoc } from '../../types/printperfect';
 import { formatFullName } from '../../utils/nameFormat';
 import { getPowerPointSlideCount } from '../../utils/powerPointSlideCount';
-import { UniformAlertModal } from '../common/UniformAlertModal';
+import { isApmSupportedFileName } from '../../utils/uploadFileTypes';
 import { ImageEditorModal } from './ImageEditorModal';
 
 interface UploadConfigurationViewProps {
@@ -55,7 +55,7 @@ interface UploadConfigurationViewProps {
 }
 
 const uploadFaqs: Array<[string, string]> = [
-  ['Which files can I upload to print?', 'You can upload PDF, Word, Excel, PowerPoint and image files. Select several files at once or add them one by one.'],
+  ['Which files can I upload to print?', 'Supported file types depend on the selected shop and service mode. APM accepts PDF, JPG/JPEG and PNG; other services may also support Word, Excel and PowerPoint files.'],
   ['Can I upload more than one file in a single order?', 'Yes. Use Add Another File. Each file appears in the queued list with its own pages, settings and price.'],
   ['How do I upload a document on printOn24?', 'Choose your print shop, select your file, wait for the upload to finish, set your print options and tap Send for Print and Pay.'],
   ['How is the print price calculated?', 'The price depends on the shop rates, paper size, colour or black and white, total pages and copies. Estimate Total updates live as you change options.'],
@@ -143,41 +143,82 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
     updatePrintConfigContext(updates);
   };
   const apmAccess = getShopServiceModeAccess(selectedEnterprise);
+  const canPreserveInitialServiceMode = preserveSessionOnMount && (
+    printConfig.serviceMode === 'Self-Service'
+      ? apmAccess.hasApmAccess && (apmAccess.showModeSelector || !apmAccess.hasSoftwareAccess)
+      : printConfig.serviceMode === 'Counter' && apmAccess.hasSoftwareAccess
+  );
   const [serviceMode, setServiceMode] = useState<ShopServiceMode>(
-    preserveSessionOnMount && printConfig.serviceMode
+    canPreserveInitialServiceMode && printConfig.serviceMode
       ? printConfig.serviceMode
       : apmAccess.defaultMode
   );
   const [hasSelectedServiceMode, setHasSelectedServiceMode] = useState(
-    () => preserveSessionOnMount && Boolean(printConfig.serviceMode)
+    !apmAccess.showModeSelector
   );
   const initialServiceModeShopId = useRef(selectedEnterprise.id);
   const printConfigurationRef = useRef<HTMLDivElement>(null);
   const shouldScrollToPrintConfigurationRef = useRef(false);
   const hasApmMode = apmAccess.showModeSelector;
+  const isApmOnlyShop = apmAccess.hasApmAccess && !apmAccess.hasSoftwareAccess;
+  const hasSelfServiceUnsupportedFiles =
+    hasApmMode && uploadedDocs.some(doc => !isApmSupportedFileName(doc.fileName));
+  const isSingleServiceShop =
+    apmAccess.hasSoftwareAccess !== apmAccess.hasApmAccess;
+  const hasUploadedActiveDocument = Boolean(
+    currentDoc && uploadedDocs.some(doc => doc.id === currentDoc.id)
+  );
   const isServiceModeReady = !hasApmMode || hasSelectedServiceMode;
+  const canShowEstimateTotal =
+    isServiceModeReady && (!isSingleServiceShop || hasUploadedActiveDocument);
   useEffect(() => {
     const isInitialShop = initialServiceModeShopId.current === selectedEnterprise.id;
     if (!isInitialShop) {
       initialServiceModeShopId.current = selectedEnterprise.id;
-      setHasSelectedServiceMode(false);
     }
 
+    const savedModeIsAvailable = printConfig.serviceMode === 'Self-Service'
+      ? apmAccess.hasApmAccess && (apmAccess.showModeSelector || !apmAccess.hasSoftwareAccess)
+      : printConfig.serviceMode === 'Counter' && apmAccess.hasSoftwareAccess;
+    const shouldRestoreSavedMode =
+      isInitialShop &&
+      preserveSessionOnMount &&
+      savedModeIsAvailable &&
+      Boolean(printConfig.serviceMode);
     const restoredMode =
-      isInitialShop && preserveSessionOnMount && printConfig.serviceMode
+      shouldRestoreSavedMode && printConfig.serviceMode
         ? printConfig.serviceMode
         : apmAccess.defaultMode;
     setServiceMode(restoredMode);
+    setHasSelectedServiceMode(!apmAccess.showModeSelector || shouldRestoreSavedMode);
     updatePrintConfig({ serviceMode: restoredMode });
-  }, [selectedEnterprise.id, apmAccess.defaultMode]);
+  }, [
+    selectedEnterprise.id,
+    apmAccess.defaultMode,
+    apmAccess.hasApmAccess,
+    apmAccess.hasSoftwareAccess,
+    apmAccess.showModeSelector
+  ]);
   const handleServiceModeChange = (mode: ShopServiceMode) => {
-    if (!hasSelectedServiceMode) {
+    if (mode === 'Self-Service' && hasSelfServiceUnsupportedFiles) {
+      toast.error('Self-Service supports PDF, JPG/JPEG, and PNG files only. Remove other file types or use Counter Service.');
+      return;
+    }
+    if (mode !== serviceMode) {
       shouldScrollToPrintConfigurationRef.current = true;
     }
     setServiceMode(mode);
     setHasSelectedServiceMode(true);
     updatePrintConfig({ serviceMode: mode });
   };
+  useEffect(() => {
+    if (!hasSelfServiceUnsupportedFiles || serviceMode !== 'Self-Service') return;
+
+    setServiceMode('Counter');
+    setHasSelectedServiceMode(false);
+    updatePrintConfig({ serviceMode: 'Counter' });
+    toast.info('This file type requires Counter Service. Self-Service has been disabled.');
+  }, [hasSelfServiceUnsupportedFiles, serviceMode, updatePrintConfig]);
   useEffect(() => {
     if (!hasApmMode || !hasSelectedServiceMode || !shouldScrollToPrintConfigurationRef.current) {
       return;
@@ -331,6 +372,10 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
   // Active paper sizes loaded from the connected shop's dynamic paper types.
   const [availablePaperSizes, setAvailablePaperSizes] = useState<string[]>([]);
   const [isLoadingPaperSizes, setIsLoadingPaperSizes] = useState<boolean>(false);
+  const [validationTarget, setValidationTarget] = useState<{
+    field: string;
+    docId?: string;
+  } | null>(null);
 
   useEffect(() => {
     if (selectedEnterprise?.id) {
@@ -388,16 +433,39 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
     }
   }, [selectedEnterprise?.id]);
 
-  // Validation modal state for pre-checkout configuration checks (Requirement 2.2)
-  const [validationModalInfo, setValidationModalInfo] = useState<{
-    isOpen: boolean;
-    title: string;
-    description: string;
-  }>({
-    isOpen: false,
-    title: '',
-    description: ''
-  });
+  useEffect(() => {
+    if (!validationTarget || (validationTarget.docId && currentDoc?.id !== validationTarget.docId)) {
+      return;
+    }
+
+    const frameId = window.requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>(
+        `[data-validation-field="${validationTarget.field}"]`
+      );
+      (target ?? printConfigurationRef.current)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center'
+      });
+
+      if (validationTarget.field === 'customerName') {
+        target?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+      } else if (validationTarget.field === 'email') {
+        termsEmailRef.current?.focus({ preventScroll: true });
+      }
+    });
+    const timeoutId = window.setTimeout(() => setValidationTarget(null), 2400);
+
+    return () => {
+      window.cancelAnimationFrame(frameId);
+      window.clearTimeout(timeoutId);
+    };
+  }, [validationTarget, currentDoc?.id]);
+
+  const validationHighlightClass = (field: string) =>
+    validationTarget?.field === field &&
+    (!validationTarget.docId || validationTarget.docId === currentDoc?.id)
+      ? 'required-field-highlight'
+      : '';
 
   // Dynamic Upload Page Ads from upload_page_ads table
   const [uploadAds, setUploadAds] = useState<UploadPageAdItem[]>([]);
@@ -535,6 +603,14 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
 
     const fileList = Array.from(files);
     if (fileList.length === 0) return;
+
+    if (isApmOnlyShop) {
+      const unsupportedFiles = fileList.filter(file => !isApmSupportedFileName(file.name));
+      if (unsupportedFiles.length > 0) {
+        toast.error('APM supports PDF, JPG/JPEG, and PNG files only.');
+        return;
+      }
+    }
 
     if (fileList.length === 1) {
       const file = fileList[0];
@@ -678,20 +754,29 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
       return;
     }
     if (hasApmMode && !hasSelectedServiceMode) {
-      toast.error('Please select a service mode before continuing.');
+      setValidationTarget({ field: 'serviceMode', docId: currentDoc?.id });
       return;
     }
     const allDocs = uploadedDocs.length > 0 ? uploadedDocs : (currentDoc ? [currentDoc] : []);
     if (allDocs.length === 0) {
-      toast.error('Please upload at least one document before sending for print.');
+      setValidationTarget({ field: 'upload' });
       fileInputRef.current?.click();
+      return;
+    }
+    const hasUnsupportedSelfServiceFiles = allDocs.some(
+      doc => !isApmSupportedFileName(doc.fileName)
+    );
+    if (isApmOnlyShop && hasUnsupportedSelfServiceFiles) {
+      toast.error('APM supports PDF, JPG/JPEG, and PNG files only.');
+      return;
+    }
+    if (hasApmMode && serviceMode === 'Self-Service' && hasUnsupportedSelfServiceFiles) {
+      toast.error('This file type cannot be sent through Self-Service. Choose Counter Service.');
       return;
     }
 
     if (!customerName || !customerName.trim()) {
-      toast.error('Please Enter Your Name!', {
-        style: neutralSuccessToastStyle
-      });
+      setValidationTarget({ field: 'customerName' });
       return;
     }
     const submittedName = customerName.trim();
@@ -716,12 +801,47 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
 
     if (invalidDocs.length > 0) {
       const firstInvalid = invalidDocs[0];
-      const val = isDocConfigValid(firstInvalid);
-      setValidationModalInfo({
-        isOpen: true,
-        title: 'Print Configuration Required',
-        description: val.error || `Please select Print Type, Print Side, and Paper Size for "${firstInvalid.fileName}" before moving to payment.`
-      });
+      const config = firstInvalid.printConfig;
+      let field = 'printConfiguration';
+
+      if (
+        (firstInvalid.uploadStatus && firstInvalid.uploadStatus !== 'READY') ||
+        firstInvalid.conversionStatus === 'failed'
+      ) {
+        field = 'document';
+      } else if (
+        (firstInvalid.fileType === 'XLS' || firstInvalid.fileType === 'XLSX') &&
+        firstInvalid.conversionStatus !== 'converted'
+      ) {
+        field = 'excelSetup';
+      } else if (!config) {
+        field = 'printConfiguration';
+      } else if (!config.copies || config.copies < 1) {
+        field = 'copies';
+      } else if (!config.pageSize) {
+        field = 'paperSize';
+      } else if (config.pageRangeType === 'Custom Range') {
+        const customValidation = validateCustomRanges(
+          config.customRanges || [],
+          Math.max(1, firstInvalid.totalPages || 1)
+        );
+        if (!customValidation.isValid) field = 'customRanges';
+      } else if (!config.printType) {
+        field = 'printType';
+      } else if (!config.sides) {
+        field = 'sides';
+      } else if (
+        config.pageRangeType === 'Selected Pages' ||
+        config.pageRangeType === 'Selected pages'
+      ) {
+        const selectedPagesValidation = validateSelectedPageRange(
+          config.selectedPageRange,
+          Math.max(1, firstInvalid.totalPages || 1)
+        );
+        if (!selectedPagesValidation.isValid) field = 'selectedPageRange';
+      }
+
+      setValidationTarget({ field, docId: firstInvalid.id });
       selectDocument(firstInvalid.id);
       return;
     }
@@ -737,13 +857,12 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
 
   const handleConfirmTermsAndCheckout = async () => {
     if (!hasAgreedTerms) {
-      toast.error('Please accept the Terms & Conditions to send your print job.');
+      setValidationTarget({ field: 'termsAcceptance' });
       return;
     }
     const email = termsEmailRef.current?.value.trim().toLowerCase() || '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      toast.error('Choose a saved email suggestion or enter a valid email address to continue.');
-      termsEmailRef.current?.focus();
+      setValidationTarget({ field: 'email' });
       return;
     }
 
@@ -1095,7 +1214,11 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
             </div>
           )}
 
-          <div key="customer-name-card" className="bg-white rounded-2xl p-3.5 border border-red-100 shadow-xs space-y-1.5">
+          <div
+            key="customer-name-card"
+            data-validation-field="customerName"
+            className={`bg-white rounded-2xl p-3.5 border border-red-100 shadow-xs space-y-1.5 ${validationHighlightClass('customerName')}`}
+          >
             <div className="flex items-center justify-between">
               <label className="text-xs font-bold text-slate-900 flex items-center gap-1.5 font-heading">
                 <User className="w-4 h-4 text-[#FF1300]" />
@@ -1125,13 +1248,14 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
           {/* 2. Upload Files Card with Choose File button & Multi-file Support */}
           <div
             key="upload-dropzone"
+            data-validation-field="upload"
             onDragOver={e => {
               e.preventDefault();
               setIsDragOver(true);
             }}
             onDragLeave={() => setIsDragOver(false)}
             onDrop={handleFileDrop}
-            className={`border-2 border-dashed rounded-3xl p-5 text-center transition-all bg-white shadow-xs ${
+            className={`border-2 border-dashed rounded-3xl p-5 text-center transition-all bg-white shadow-xs ${validationHighlightClass('upload')} ${
               isDragOver
                 ? 'border-[#FF1300] bg-red-50/70 scale-[1.01]'
                 : 'border-red-200/90 hover:border-[#FF1300]'
@@ -1141,7 +1265,9 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp"
+              accept={isApmOnlyShop
+                ? '.pdf,.jpg,.jpeg,.png'
+                : '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.webp'}
               onChange={handleFileInputChange}
               disabled={isUploadBlocked}
               className="hidden"
@@ -1154,7 +1280,11 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
             <h3 className="text-xs font-bold text-slate-900 font-heading">
               Drag & Drop Files or Click Choose Files
             </h3>
-            <p className="text-[11px] text-slate-500 mt-0.5 max-w-sm mx-auto">{"Select multiple files or add 1-by-1 • Supports PDF, Word, Excel, PPT & Images"}</p>
+            <p className="text-[11px] text-slate-500 mt-0.5 max-w-sm mx-auto">
+              {isApmOnlyShop
+                ? 'APM accepts PDF, JPG/JPEG, and PNG files only.'
+                : 'Select multiple files or add 1-by-1 • Supports PDF, Word, Excel, PPT & Images'}
+            </p>
             {isUploadBlocked && (
               <p className="mt-2 text-xs font-bold text-red-600" role="status">
                 {isSelectedShopChecking ? 'Checking PrintHub...' : 'PrintHub Is Offline'}
@@ -1289,6 +1419,12 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
                   return (
                     <div
                       key={doc.id}
+                      data-validation-field={
+                        validationTarget?.field === 'document' &&
+                        validationTarget.docId === doc.id
+                          ? 'document'
+                          : undefined
+                      }
                       onClick={() => {
                         if (!isCurrent) {
                           selectDocument(doc.id);
@@ -1299,7 +1435,7 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
                         docValidation.isValid
                           ? 'border-emerald-300 bg-emerald-50/30 hover:border-emerald-400'
                           : 'border-red-300 bg-red-50/30 hover:border-red-400'
-                      }`}
+                      } ${validationHighlightClass('document')}`}
                     >
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-[#FF1300]">
                         {isDocImg ? (
@@ -1460,7 +1596,10 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
       {currentDoc && uploadedDocs.some(d => d.id === currentDoc.id) && (
         <>
         {hasApmMode && (
-          <div className="rounded-2xl border border-red-100 bg-white p-3 shadow-xs sm:p-4">
+          <div
+            data-validation-field="serviceMode"
+            className={`rounded-2xl border border-red-100 bg-white p-3 shadow-xs sm:p-4 ${validationHighlightClass('serviceMode')}`}
+          >
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <p className="text-xs font-bold text-slate-900 font-heading">Select Mode</p>
@@ -1473,22 +1612,32 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
                   aria-label="Select service mode"
                   className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 sm:min-w-64"
                 >
-              {(['Self-Service', 'Counter'] as const).map(mode => (
+              {(['Self-Service', 'Counter'] as const).map(mode => {
+                const isModeDisabled = mode === 'Self-Service' && hasSelfServiceUnsupportedFiles;
+                return (
                   <button
                     key={mode}
                     type="button"
                     onClick={() => handleServiceModeChange(mode)}
+                    disabled={isModeDisabled}
                     className={`min-h-10 rounded-lg px-3 py-2 text-xs font-bold transition-all ${
                       hasSelectedServiceMode && serviceMode === mode
                         ? 'bg-[#FF1300] text-white shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                    } disabled:cursor-not-allowed disabled:opacity-40`}
                     aria-pressed={hasSelectedServiceMode && serviceMode === mode}
+                    aria-disabled={isModeDisabled}
                   >
                     {mode}
                   </button>
-                ))}
+                );
+              })}
                 </div>
+                {hasSelfServiceUnsupportedFiles && (
+                  <p className="text-[10px] leading-4 text-amber-700 sm:text-right" role="status">
+                    This file type is available through Counter Service only.
+                  </p>
+                )}
             </div>
           </div>
         )}
@@ -1496,7 +1645,8 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
         {isServiceModeReady && (
         <div
           ref={printConfigurationRef}
-          className="print-config-section scroll-mt-24 space-y-3 pt-1"
+          data-validation-field="printConfiguration"
+          className={`print-config-section scroll-mt-24 space-y-3 pt-1 ${validationHighlightClass('printConfiguration')}`}
         >
         <div className="flex items-center gap-2">
           <div className="w-7 h-7 rounded-lg bg-red-100 text-[#FF1300] flex items-center justify-center">
@@ -1515,7 +1665,10 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
         {/* Configuration List Rows */}
         <div className="space-y-2.5">
           {/* Paper Size options come from the connected shop's active dynamic paper types. */}
-          <div className="bg-white rounded-2xl p-3 border border-red-100 shadow-xs flex items-center justify-between gap-2">
+          <div
+            data-validation-field="paperSize"
+            className={`bg-white rounded-2xl p-3 border border-red-100 shadow-xs flex items-center justify-between gap-2 ${validationHighlightClass('paperSize')}`}
+          >
             <div className="flex items-center gap-2">
               <FileText className="w-4 h-4 text-slate-500" />
               <div>
@@ -1553,7 +1706,10 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
           {/* Excel Specific Print Configuration: Sheet Selection & 4 Scaling Options */}
           {(currentDoc?.fileType === 'XLSX' ||
             Boolean(currentDoc?.fileName?.match(/\.(xlsx|csv)$/i))) && (
-            <div className="bg-white rounded-2xl p-3.5 border-2 border-red-100 shadow-xs space-y-3 animate-in fade-in">
+            <div
+              data-validation-field="excelSetup"
+              className={`bg-white rounded-2xl p-3.5 border-2 border-red-100 shadow-xs space-y-3 animate-in fade-in ${validationHighlightClass('excelSetup')}`}
+            >
               <div className="flex items-center justify-between border-b border-red-50 pb-2">
                 <div className="flex items-center gap-2">
                   <Table className="w-4 h-4 text-[#FF1300]" />
@@ -1655,11 +1811,12 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
           {/* 4.2 Print Side: Single Side | Back to Back (Button format on single row with tooltip on Custom Range) */}
           <div className="relative group">
             <div
+              data-validation-field="sides"
               onClickCapture={handleDisabledGlobalControlClick('side')}
               onMouseEnter={() => isCustomRange && setActiveDisabledTooltip('side')}
               onMouseLeave={() => isCustomRange && setActiveDisabledTooltip(null)}
               title={isCustomRange ? customRangeTooltipText : undefined}
-              className={`bg-white rounded-2xl p-3 border shadow-xs flex items-center justify-between gap-3 transition-all ${
+              className={`bg-white rounded-2xl p-3 border shadow-xs flex items-center justify-between gap-3 transition-all ${validationHighlightClass('sides')} ${
                 isCustomRange
                   ? 'border-slate-200 bg-slate-50/70 opacity-55 cursor-not-allowed select-none'
                   : 'border-red-100'
@@ -1732,11 +1889,12 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
           {/* 4.1 Print Type: Color | Black & White (Button format on single row with tooltip on Custom Range) */}
           <div className="relative group">
             <div
+              data-validation-field="printType"
               onClickCapture={handleDisabledGlobalControlClick('type')}
               onMouseEnter={() => isCustomRange && setActiveDisabledTooltip('type')}
               onMouseLeave={() => isCustomRange && setActiveDisabledTooltip(null)}
               title={isCustomRange ? customRangeTooltipText : undefined}
-              className={`bg-white rounded-2xl p-3 border shadow-xs flex items-center justify-between gap-3 transition-all ${
+              className={`bg-white rounded-2xl p-3 border shadow-xs flex items-center justify-between gap-3 transition-all ${validationHighlightClass('printType')} ${
                 isCustomRange
                   ? 'border-slate-200 bg-slate-50/70 opacity-55 cursor-not-allowed select-none'
                   : 'border-red-100'
@@ -1823,7 +1981,10 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
           </div>
 
           {/* 4.3 Copies: Minus (-) Button | Quantity Input Box (manual typing) | Plus (+) Button */}
-          <div className="bg-white rounded-2xl p-3 border border-red-100 shadow-xs flex items-center justify-between gap-2">
+          <div
+            data-validation-field="copies"
+            className={`bg-white rounded-2xl p-3 border border-red-100 shadow-xs flex items-center justify-between gap-2 ${validationHighlightClass('copies')}`}
+          >
             <div className="flex items-center gap-2">
               <Copy className="w-4 h-4 text-slate-500" />
               <div>
@@ -1902,7 +2063,10 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
           </div>
 
           {/* 4.5 Page Range: All Pages | Selected Pages | Custom Range (Responsive 3-column grid without overflowing outer container) */}
-          <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-xs space-y-3">
+          <div
+            data-validation-field="pageRange"
+            className={`bg-white rounded-2xl p-3.5 border border-slate-200 shadow-xs space-y-3 ${validationHighlightClass('pageRange')}`}
+          >
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
               <div className="flex items-center gap-2">
                 <Maximize2 className="w-4 h-4 text-slate-500" />
@@ -1959,11 +2123,12 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] text-slate-600 font-medium">Page Range (e.g. 1-3, 5):</span>
                     <input
+                      data-validation-field="selectedPageRange"
                       type="text"
                       value={printConfig.selectedPageRange || ''}
                       onChange={e => updatePrintConfig({ selectedPageRange: e.target.value })}
                       placeholder={`e.g. 1-${totalPages}`}
-                      className={`w-36 text-center bg-slate-50 border rounded-lg px-2 py-1 text-xs font-bold text-slate-900 focus:outline-none transition-all ${
+                      className={`w-36 text-center bg-slate-50 border rounded-lg px-2 py-1 text-xs font-bold text-slate-900 focus:outline-none transition-all ${validationHighlightClass('selectedPageRange')} ${
                         !printConfig.selectedPageRange || !selValidation.isValid
                           ? 'border-red-300 focus:border-[#FF1300] focus:ring-1 focus:ring-[#FF1300]'
                           : 'border-emerald-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500'
@@ -1990,7 +2155,10 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
               const customValidation = validateCustomRanges(currentRules, totalPages);
 
               return (
-                <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                <div
+                  data-validation-field="customRanges"
+                  className={`pt-2 border border-transparent rounded-xl p-2 -m-2 space-y-2.5 ${validationHighlightClass('customRanges')}`}
+                >
                   <div className="flex items-center justify-between">
                     <div>
                       <span className="text-xs font-bold text-slate-700">
@@ -2242,7 +2410,7 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
       )}
 
       {/* 5. Estimate Total Section: Dynamic, NO GST, shows only Total Pages, Total Copies, Final Total Amount */}
-      {isServiceModeReady && (
+      {canShowEstimateTotal && (
       <div className="rounded-3xl p-4 bg-gradient-to-br from-red-50 to-orange-50 border border-red-200/80 shadow-sm space-y-3">
         <div className="flex items-center justify-between border-b border-red-100 pb-2">
           <span className="text-xs font-bold text-slate-700 uppercase tracking-wider font-heading">
@@ -2438,6 +2606,7 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
               <span className="text-xs font-bold text-slate-800">Email for your print order</span>
               <input
                 id="print-order-email"
+                data-validation-field="email"
                 name="email"
                 type="email"
                 autoComplete="email"
@@ -2450,7 +2619,7 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
                     : getSavedPrintOrderEmail()
                 }
                 placeholder="Tap to choose a saved email"
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#FF1300] focus:ring-2 focus:ring-red-100"
+                className={`w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#FF1300] focus:ring-2 focus:ring-red-100 ${validationHighlightClass('email')}`}
               />
               <span className="block text-[10px] leading-relaxed text-slate-500">
                 Tap the field to see email suggestions saved in your browser. This email is required; no PrintOn24 sign-in is needed.
@@ -2458,7 +2627,10 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
             </div>
 
             {/* Mandatory Checkbox */}
-            <label className="flex items-start gap-2.5 cursor-pointer pt-1">
+            <label
+              data-validation-field="termsAcceptance"
+              className={`flex items-start gap-2.5 cursor-pointer rounded-lg border border-transparent px-2 py-1 pt-2 -mx-2 ${validationHighlightClass('termsAcceptance')}`}
+            >
               <input
                 type="checkbox"
                 checked={hasAgreedTerms}
@@ -2522,15 +2694,6 @@ export const UploadConfigurationView: React.FC<UploadConfigurationViewProps> = (
           onApplyPdf={handleApplyIdCardPdf}
         />
       )}
-      {/* 7. Configuration Validation Modal */}
-      <UniformAlertModal
-        isOpen={validationModalInfo.isOpen}
-        onClose={() => setValidationModalInfo(prev => ({ ...prev, isOpen: false }))}
-        title={validationModalInfo.title}
-        description={validationModalInfo.description}
-        type="warning"
-        confirmText="Configure Now"
-      />
     </div>
   );
 };

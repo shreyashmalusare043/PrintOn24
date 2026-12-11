@@ -1,44 +1,45 @@
-import React, { useEffect, useState } from 'react';
 import {
-  FileText,
-  Download,
-  Clock,
-  TrendingUp,
+  ArrowRight,
+  BarChart3,
   Calendar,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  CheckCircle2,
-  BarChart3,
+  CircleDot,
+  Clock,
   CreditCard,
+  Crown, 
+  Download,
+  FileText,
+  Layers,
   Printer,
   Sparkles,
-  ArrowRight,
-  Layers,
-  CircleDot,
-  Crown
+  TrendingUp
 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
 import {
-  ScatterChart,
+  CartesianGrid,
+  Cell, 
+  ResponsiveContainer,
   Scatter,
+  ScatterChart,
+  Tooltip,
   XAxis,
   YAxis,
-  ZAxis,
-  Tooltip,
-  ResponsiveContainer,
-  CartesianGrid,
-  Cell
+  ZAxis
 } from 'recharts';
 import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
-import { DEFAULT_GUEST_PROFILE_PHOTO } from '../../types/printperfect';
 import type { PrintOrder } from '../../types/printperfect';
+import { DEFAULT_GUEST_PROFILE_PHOTO } from '../../types/printperfect';
+import { isOrderReceiptAvailable } from '../../utils/orderPayment';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger
 } from '../ui/dropdown-menu';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 
 const reportFaqs = [
   ['What does the printOn24 report show?', 'It shows Total Prints, Total Spent, Download Logs, Average Order Value and monthly printing activity.'],
@@ -69,6 +70,7 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
   onOpenMyReceipts
 }) => {
   const { user, selectedEnterprise, orders } = usePrintPerfect();
+  const receiptOrders = React.useMemo(() => orders.filter(isOrderReceiptAvailable), [orders]);
   useEffect(() => {
     if (!window.location.pathname.startsWith('/app/report')) return;
     document.title = 'Personal Report and Analytics | printOn24';
@@ -89,7 +91,7 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
 
   // Functional date range filtering strictly matching requirement
   const filteredOrders = React.useMemo(() => {
-    if (!orders || orders.length === 0) return [];
+    if (receiptOrders.length === 0) return [];
     const now = new Date();
     let days = 30;
     if (selectedRange === 'Last 2 Days') days = 2;
@@ -97,13 +99,13 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
     else if (selectedRange === 'Last 90 Days') days = 90;
     const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
 
-    return orders.filter(o => {
+    return receiptOrders.filter(o => {
       if (!o.createdAt) return true;
       const d = new Date(o.createdAt);
       if (isNaN(d.getTime())) return true;
       return d >= cutoff;
     });
-  }, [orders, selectedRange]);
+  }, [receiptOrders, selectedRange]);
 
   // Real-time calculations dynamically computed from filtered orders in the database
   const totalPrintsVolume = filteredOrders.reduce(
@@ -137,7 +139,7 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
 
   // Dynamic user-specific scatter points from actual completed orders in IST
   const activeScatterData = React.useMemo(() => {
-    if (!orders || orders.length === 0) return [];
+    if (receiptOrders.length === 0) return [];
 
     // Extract target year and month in IST
     const targetFormatter = new Intl.DateTimeFormat('en-IN', {
@@ -149,7 +151,7 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
     const targetYear = parseInt(targetParts.find(p => p.type === 'year')?.value || '2026', 10);
     const targetMonth = parseInt(targetParts.find(p => p.type === 'month')?.value || '10', 10);
 
-    return orders
+    return receiptOrders
       .filter((o, idx) => {
         const dateRaw = o.createdAt ? new Date(o.createdAt) : null;
         const d = dateRaw && !isNaN(dateRaw.getTime()) ? dateRaw : new Date();
@@ -197,7 +199,7 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
         };
       })
       .sort((a, b) => a.timestamp - b.timestamp);
-  }, [orders, selectedMonth]);
+  }, [receiptOrders, selectedMonth]);
 
   const CustomScatterTooltip = ({ active, payload }: any) => {
     if (active && payload && payload.length) {
@@ -331,7 +333,7 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
             </p>
             <div className="flex items-center gap-1 mt-1 text-[10px] font-bold text-emerald-600">
               <TrendingUp className="w-3 h-3 shrink-0" />
-              <span>{orders.length} orders</span>
+              <span>{receiptOrders.length} orders</span>
               <span className="text-slate-400 font-normal">processed</span>
             </div>
           </div>
@@ -510,7 +512,7 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
             <h3 className="font-bold text-slate-900 font-heading text-[11px]">{"Recent Itemized"}</h3>
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-400 font-medium">{orders.length} {orders.length === 1 ? 'Record' : 'Records'}</span>
+            <span className="text-xs text-slate-400 font-medium">{receiptOrders.length} {receiptOrders.length === 1 ? 'Record' : 'Records'}</span>
             {onOpenMyReceipts && (
               <button
                 type="button"
@@ -525,7 +527,7 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
         </div>
 
         <div className="space-y-2.5">
-          {(showAllLogs ? orders : orders.slice(0, 5)).map(order => {
+          {(showAllLogs ? receiptOrders : receiptOrders.slice(0, 5)).map(order => {
             const isColour = order.config?.printType === 'Colour' || order.config?.printType === 'Color';
             return (
               <div
@@ -583,14 +585,14 @@ export const ReportAnalyticsView: React.FC<ReportAnalyticsViewProps> = ({
         </div>
 
         {/* View More / View Less Toggle when more than 5 logs */}
-        {orders.length > 5 && (
+        {receiptOrders.length > 5 && (
           <div className="pt-3 text-center border-t border-slate-100">
             <button
               type="button"
               onClick={() => setShowAllLogs(prev => !prev)}
               className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition-all inline-flex items-center gap-1.5 shadow-2xs font-heading"
             >
-              <span>{showAllLogs ? 'Show Less (Top 5)' : `View More (${orders.length - 5} More Records)`}</span>
+              <span>{showAllLogs ? 'Show Less (Top 5)' : `View More (${receiptOrders.length - 5} More Records)`}</span>
               <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showAllLogs ? 'rotate-180' : ''}`} />
             </button>
           </div>

@@ -270,6 +270,7 @@ export interface PrintOrder {
   barcode: string;
   invoiceId: string;
   customerName?: string;
+  customerEmail?: string;
 }
 
 export interface AppNotification {

@@ -25,6 +25,9 @@ export interface DbPrintOrder {
   paymentMethod: string;
   paymentStatus: string;
   orderStatus: string;
+  cancelledAt?: string | null;
+  refundStatus?: string | null;
+  customerEmail?: string | null;
   createdAt: string;
 }
 
@@ -815,12 +818,33 @@ export async function getUserOrders(userId?: string): Promise<DbPrintOrder[]> {
       paymentMethod: o.payment_method,
       paymentStatus: o.payment_status,
       orderStatus: o.order_status,
+      cancelledAt: o.cancelled_at,
+      refundStatus: o.refund_status,
+      customerEmail: o.customer_email,
       createdAt: o.created_at
     }));
   } catch (err) {
     console.error('getUserOrders exception:', err);
     return [];
   }
+}
+
+export async function requestPrintOrderRefund(orderId: string, userId: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('print_orders')
+    .update({ refund_status: 'requested' })
+    .eq('id', orderId)
+    .eq('user_id', userId)
+    .eq('order_status', 'Cancelled')
+    .eq('refund_status', 'eligible')
+    .select('id')
+    .maybeSingle();
+
+  if (error) {
+    console.error('requestPrintOrderRefund error:', error);
+    throw error;
+  }
+  return Boolean(data);
 }
 
 export async function createDatabaseOrder(order: PrintOrder): Promise<boolean> {
@@ -927,7 +951,8 @@ export async function createDatabaseOrder(order: PrintOrder): Promise<boolean> {
       order_status: order.status,
       documents_config: documentsConfig,
       notes: null,
-      customer_name: (order.customerName || '').trim() || null
+      customer_name: (order.customerName || '').trim() || null,
+      customer_email: order.customerEmail?.trim() || null
     };
 
     const { error } = await supabase
