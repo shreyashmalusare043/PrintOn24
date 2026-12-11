@@ -651,11 +651,73 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
     };
   };
 
-  // When switching to Crop tab, initialize cropBox to active layer's exact bounds
+  // ==========================================
+  // CROP TAB 12-HANDLE BOX & REAL CROP LOGIC
+  // ==========================================
+  type CropBox = { x: number; y: number; width: number; height: number };
+  const [cropBox, setCropBox] = useState<CropBox>({
+    x: 5,
+    y: 5,
+    width: 90,
+    height: 90
+  });
+  const cropBoxRef = useRef(cropBox);
+  const pendingCropBoxRef = useRef(cropBox);
+  const cropDraggingRef = useRef<string | null>(null);
+  const cropPointerIdRef = useRef<number | null>(null);
+  const cropPointerTargetRef = useRef<HTMLDivElement | null>(null);
+  const cropFrameRef = useRef<HTMLDivElement | null>(null);
+  const cropAreaLabelRef = useRef<HTMLSpanElement | null>(null);
+  const cropAnimationFrameRef = useRef<number | null>(null);
+  const cropDragStartRef = useRef<{
+    clientX: number;
+    clientY: number;
+    paperWidth: number;
+    paperHeight: number;
+    box: CropBox;
+  }>({
+    clientX: 0,
+    clientY: 0,
+    paperWidth: 280,
+    paperHeight: 380,
+    box: { x: 5, y: 5, width: 90, height: 90 }
+  });
+
+  const updateCropBoxElement = (box: CropBox) => {
+    const frame = cropFrameRef.current;
+    if (frame) {
+      frame.style.left = `${box.x}%`;
+      frame.style.top = `${box.y}%`;
+      frame.style.width = `${box.width}%`;
+      frame.style.height = `${box.height}%`;
+    }
+    if (cropAreaLabelRef.current) {
+      cropAreaLabelRef.current.textContent = `${box.width}% × ${box.height}%`;
+    }
+  };
+
+  const commitCropBox = (box: CropBox) => {
+    cropBoxRef.current = box;
+    pendingCropBoxRef.current = box;
+    setCropBox(box);
+  };
+
+  useEffect(() => {
+    cropBoxRef.current = cropBox;
+    pendingCropBoxRef.current = cropBox;
+  }, [cropBox]);
+
+  useEffect(() => () => {
+    if (cropAnimationFrameRef.current !== null) {
+      window.cancelAnimationFrame(cropAnimationFrameRef.current);
+    }
+  }, []);
+
+  // When switching to Crop tab, initialize cropBox to active layer's exact bounds.
   useEffect(() => {
     if (activeTab === 'crop' && activeLayer) {
       const bounds = getDisplayedImageBounds(activeLayer);
-      setCropBox({
+      commitCropBox({
         x: bounds.x,
         y: bounds.y,
         width: bounds.width,
@@ -664,28 +726,10 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
     }
   }, [activeTab, activeLayer?.id, activeLayer?.width, activeLayer?.height, activeLayer?.x, activeLayer?.y]);
 
-  // ==========================================
-  // CROP TAB 12-HANDLE BOX & REAL CROP LOGIC
-  // ==========================================
-  const [cropBox, setCropBox] = useState<{ x: number; y: number; width: number; height: number }>({
-    x: 5,
-    y: 5,
-    width: 90,
-    height: 90
-  });
-  const [cropDragging, setCropDragging] = useState<string | null>(null);
-  const cropPointerIdRef = useRef<number | null>(null);
-  const cropPointerTargetRef = useRef<HTMLDivElement | null>(null);
-  const cropDragStartRef = useRef<{ clientX: number; clientY: number; box: typeof cropBox }>({
-    clientX: 0,
-    clientY: 0,
-    box: { x: 5, y: 5, width: 90, height: 90 }
-  });
-
   const handleEnterCropMode = () => {
     if (activeLayer) {
       const bounds = getDisplayedImageBounds(activeLayer);
-      setCropBox({
+      commitCropBox({
         x: bounds.x,
         y: bounds.y,
         width: bounds.width,
@@ -696,30 +740,32 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
   };
 
   const handleCropPointerDown = (handle: string, e: React.PointerEvent<HTMLDivElement>) => {
+    if (cropPointerIdRef.current !== null) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     cropPointerIdRef.current = e.pointerId;
     cropPointerTargetRef.current = e.currentTarget;
-    setCropDragging(handle);
+    cropDraggingRef.current = handle;
+    const paperRect = paperRef.current?.getBoundingClientRect();
     cropDragStartRef.current = {
       clientX: e.clientX,
       clientY: e.clientY,
-      box: { ...cropBox }
+      paperWidth: paperRect?.width || 280,
+      paperHeight: paperRect?.height || 380,
+      box: { ...cropBoxRef.current }
     };
+    pendingCropBoxRef.current = { ...cropBoxRef.current };
   };
 
   const handleCropPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!cropDragging || cropPointerIdRef.current !== e.pointerId) return;
+    const handle = cropDraggingRef.current;
+    if (!handle || cropPointerIdRef.current !== e.pointerId) return;
     e.preventDefault();
 
-    const paperRect = paperRef.current?.getBoundingClientRect();
-    const paperW = paperRect?.width || 280;
-    const paperH = paperRect?.height || 380;
-
-    const dx = ((e.clientX - cropDragStartRef.current.clientX) / paperW) * 100;
-    const dy = ((e.clientY - cropDragStartRef.current.clientY) / paperH) * 100;
+    const dx = ((e.clientX - cropDragStartRef.current.clientX) / cropDragStartRef.current.paperWidth) * 100;
+    const dy = ((e.clientY - cropDragStartRef.current.clientY) / cropDragStartRef.current.paperHeight) * 100;
     const { box } = cropDragStartRef.current;
 
     let newX = box.x;
@@ -728,18 +774,14 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
     let newH = box.height;
     const minSize = 10;
 
-    if (cropDragging === 'move') {
+    if (handle === 'move') {
       newX = Math.max(0, Math.min(100 - box.width, box.x + dx));
       newY = Math.max(0, Math.min(100 - box.height, box.y + dy));
     } else {
-      const movesWest = cropDragging === 'w' || cropDragging.startsWith('w-') ||
-        cropDragging === 'nw' || cropDragging === 'sw';
-      const movesEast = cropDragging === 'e' || cropDragging.startsWith('e-') ||
-        cropDragging === 'ne' || cropDragging === 'se';
-      const movesNorth = cropDragging === 'n' || cropDragging.startsWith('n-') ||
-        cropDragging === 'nw' || cropDragging === 'ne';
-      const movesSouth = cropDragging === 's' || cropDragging.startsWith('s-') ||
-        cropDragging === 'sw' || cropDragging === 'se';
+      const movesWest = handle === 'w' || handle.startsWith('w-') || handle === 'nw' || handle === 'sw';
+      const movesEast = handle === 'e' || handle.startsWith('e-') || handle === 'ne' || handle === 'se';
+      const movesNorth = handle === 'n' || handle.startsWith('n-') || handle === 'nw' || handle === 'ne';
+      const movesSouth = handle === 's' || handle.startsWith('s-') || handle === 'sw' || handle === 'se';
 
       if (movesWest) {
         const delta = Math.min(dx, box.width - minSize);
@@ -759,23 +801,37 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
       }
     }
 
-    setCropBox({
+    pendingCropBoxRef.current = {
       x: Math.round(newX * 10) / 10,
       y: Math.round(newY * 10) / 10,
       width: Math.round(newW * 10) / 10,
       height: Math.round(newH * 10) / 10
-    });
+    };
+
+    if (cropAnimationFrameRef.current === null) {
+      cropAnimationFrameRef.current = window.requestAnimationFrame(() => {
+        cropAnimationFrameRef.current = null;
+        updateCropBoxElement(pendingCropBoxRef.current);
+      });
+    }
   };
 
   const handleCropPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (cropPointerIdRef.current !== e.pointerId) return;
+    if (cropAnimationFrameRef.current !== null) {
+      window.cancelAnimationFrame(cropAnimationFrameRef.current);
+      cropAnimationFrameRef.current = null;
+    }
+    const finalCropBox = pendingCropBoxRef.current;
+    updateCropBoxElement(finalCropBox);
+    commitCropBox(finalCropBox);
     const pointerTarget = cropPointerTargetRef.current;
     if (pointerTarget?.hasPointerCapture(e.pointerId)) {
       pointerTarget.releasePointerCapture(e.pointerId);
     }
     cropPointerIdRef.current = null;
     cropPointerTargetRef.current = null;
-    setCropDragging(null);
+    cropDraggingRef.current = null;
   };
 
   // Real crop application: crops only the selected boundary and places it at exact position without auto-zoom or enlargement
@@ -1449,6 +1505,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                   style={{ touchAction: 'none' }}
                 >
                   <div
+                    ref={cropFrameRef}
                     style={{
                       left: `${cropBox.x}%`,
                       top: `${cropBox.y}%`,
@@ -1692,7 +1749,7 @@ export const ImageEditorModal: React.FC<ImageEditorModalProps> = ({
                   <div className="space-y-4 animate-in fade-in-50">
                     <div className="flex items-center justify-between text-xs text-slate-200 font-semibold px-1">
                       <span>Crop Area:</span>
-                      <span className="font-mono text-slate-400">
+                      <span ref={cropAreaLabelRef} className="font-mono text-slate-400">
                         {cropBox.width}% × {cropBox.height}%
                       </span>
                     </div>
