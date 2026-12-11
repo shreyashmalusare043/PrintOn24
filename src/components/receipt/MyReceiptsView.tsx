@@ -1,22 +1,23 @@
-import React, { useState } from 'react';
 import {
+  ArrowRight,
+  Calendar,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  Download,
+  ExternalLink,
+  FileText,
+  Filter,
+  Printer,
   Receipt,
   Search,
-  Calendar,
-  FileText,
-  Printer,
-  ChevronRight,
-  Download,
-  CheckCircle2,
-  Clock,
-  Filter,
-  ArrowRight,
-  ExternalLink,
   Tag
 } from 'lucide-react';
+import React, { useState } from 'react';
+import { toast } from 'sonner';
 import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
 import type { PrintOrder } from '../../types/printperfect';
-import { toast } from 'sonner';
+import { isOrderReceiptAvailable } from '../../utils/orderPayment';
 
 interface MyReceiptsViewProps {
   onViewReceipt: (order: PrintOrder) => void;
@@ -28,11 +29,12 @@ export const MyReceiptsView: React.FC<MyReceiptsViewProps> = ({
   onOpenUpload
 }) => {
   const { orders, retrieveDocumentForPrint } = usePrintPerfect();
+  const receiptOrders = orders.filter(isOrderReceiptAvailable);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedFilter, setSelectedFilter] = useState<'All' | 'Completed' | 'Pending'>('All');
 
   // Filter orders
-  const filteredOrders = orders.filter(order => {
+  const filteredOrders = receiptOrders.filter(order => {
     const matchesSearch =
       order.enterpriseName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       order.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -43,8 +45,8 @@ export const MyReceiptsView: React.FC<MyReceiptsViewProps> = ({
     return matchesSearch && order.status !== 'Completed';
   });
 
-  const totalSpent = orders.reduce((acc, curr) => acc + curr.grandTotal, 0);
-  const totalPrints = orders.reduce((acc, curr) => acc + curr.calculatedPages * curr.config.copies, 0);
+  const totalSpent = receiptOrders.reduce((acc, curr) => acc + curr.grandTotal, 0);
+  const totalPrints = receiptOrders.reduce((acc, curr) => acc + curr.calculatedPages * curr.config.copies, 0);
 
   return (
     <div className="w-full max-w-7xl mx-auto px-4 lg:px-6 pb-28 select-none font-sans space-y-6">
@@ -78,7 +80,7 @@ export const MyReceiptsView: React.FC<MyReceiptsViewProps> = ({
               Total Receipts
             </p>
             <p className="text-2xl font-black text-slate-900 font-heading mt-1">
-              {orders.length}
+              {receiptOrders.length}
             </p>
           </div>
           <div className="w-12 h-12 rounded-2xl bg-red-50 text-[#FF1300] flex items-center justify-center">

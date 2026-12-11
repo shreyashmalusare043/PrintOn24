@@ -80,7 +80,7 @@ export function getShopServiceModeAccess(
     hasApmAccess,
     hasSoftwareAccess,
     showModeSelector: hasApmAccess && hasSoftwareAccess && hasConfiguredApmModes,
-    defaultMode: hasApmAccess && (hasConfiguredApmModes || !hasSoftwareAccess)
+    defaultMode: hasApmAccess && !hasSoftwareAccess
       ? 'Self-Service'
       : 'Counter'
   };

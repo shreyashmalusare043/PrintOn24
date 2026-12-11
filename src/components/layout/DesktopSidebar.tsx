@@ -14,6 +14,7 @@ import {
   Phone,
   Printer,
   Receipt,
+  RotateCcw,
   Settings,
   ShieldCheck,
 } from 'lucide-react';
@@ -26,6 +27,7 @@ export type DesktopNavView =
   | 'upload'
   | 'my_prints'
   | 'my_receipts'
+  | 'cancelled_orders'
   | 'memberships'
   | 'reports'
   | 'notifications'
@@ -132,6 +134,24 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-[#FF1300] transition-colors shrink-0" />
           </div>
         )}
+      </div>
+
+      <div className="px-3 pt-3">
+        <button
+          type="button"
+          onClick={() => onNavigate('cancelled_orders')}
+          className={`w-full flex items-center justify-between px-3.5 py-3 rounded-2xl border transition-all ${
+            effectiveView === 'cancelled_orders'
+              ? 'bg-[#FF1300] border-[#FF1300] text-white shadow-sm shadow-red-500/20'
+              : 'bg-red-50/70 border-red-100 text-slate-800 hover:bg-red-50 hover:border-red-200'
+          }`}
+        >
+          <span className="flex items-center gap-3">
+            <RotateCcw className={`w-4 h-4 ${effectiveView === 'cancelled_orders' ? 'text-white' : 'text-[#FF1300]'}`} />
+            <span className="text-xs font-bold">My Orders Cancelled</span>
+          </span>
+          <ChevronRight className={`w-3.5 h-3.5 ${effectiveView === 'cancelled_orders' ? 'text-white/80' : 'text-red-400'}`} />
+        </button>
       </div>
 
       {/* Nav List */}

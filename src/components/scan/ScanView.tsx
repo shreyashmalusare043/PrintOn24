@@ -26,6 +26,7 @@ import {
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
+import { filterOnlineShops } from '../../utils/shopDirectorySearch';
 import { getShopInitials } from '../../utils/shopInitials';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 
@@ -87,15 +88,7 @@ export const ScanView: React.FC<ScanViewProps> = ({ onProceedToUpload }) => {
   }, [manualCode, enterprises, isShopOnline]);
 
   const filteredDirectoryShops = React.useMemo(() => {
-    const query = directorySearch.trim().toLowerCase();
-    if (!query) return enterprises.filter(ent => isShopOnline(ent.id));
-    return enterprises.filter(ent => isShopOnline(ent.id) && (
-      ent.name.toLowerCase().includes(query) ||
-      ent.terminalCode.toLowerCase().includes(query) ||
-      ent.shortCode.toLowerCase().includes(query) ||
-      (ent.address && ent.address.toLowerCase().includes(query)) ||
-      (ent.city && ent.city.toLowerCase().includes(query))
-    ));
+    return filterOnlineShops(enterprises, directorySearch, isShopOnline);
   }, [directorySearch, enterprises, isShopOnline]);
 
   const videoRef = useRef<HTMLVideoElement>(null);

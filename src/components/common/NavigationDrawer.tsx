@@ -13,6 +13,7 @@ import {
   Phone,
   Printer,
   Receipt,
+  RotateCcw,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -41,6 +42,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
     { id: 'upload', label: 'My Prints', icon: Printer, desc: 'Upload, config & print documents' },
     { id: 'receipts', label: 'My Receipts', icon: Receipt, desc: 'Invoices & download records' },
     { id: 'memberships', label: 'Memberships', icon: Crown, desc: 'Active student discounts' },
+    { id: 'cancelled_orders', label: 'My Orders Cancelled', icon: RotateCcw, desc: 'Cancelled orders & refund status' },
     { id: 'reports', label: 'Reports & Analytics', icon: BarChart3, desc: 'Spending stats & trends' },
     {
       id: 'notifications',

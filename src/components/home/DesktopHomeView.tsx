@@ -1,27 +1,28 @@
-import React, { useState, useEffect } from 'react';
 import {
-  Search,
-  Crown,
   ArrowRight,
+  BookOpen,
+  Building2, 
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Crown,
   FileText,
   Image as ImageIcon,
-  BookOpen,
-  MoreHorizontal,
-  Sparkles,
   Megaphone,
-  Printer,
-  CheckCircle2,
-  Clock,
+  MoreHorizontal,
   MoreVertical,
-  Building2
+  Printer,
+  Search,
+  Sparkles
 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
 import { usePrintPerfect } from '../../contexts/PrintPerfectContext';
+import { supabase } from '../../db/supabase';
+import { fetchHomeBanners, fetchPublicPrintShops, type HomeBannerItem, type PublicPrintShop, shopSlug } from '../../services/api';
 import type { PrintOrder } from '../../types/printperfect';
 import { DEFAULT_GUEST_PROFILE_PHOTO } from '../../types/printperfect';
-import { fetchHomeBanners, fetchPublicPrintShops, shopSlug, type HomeBannerItem, type PublicPrintShop } from '../../services/api';
-import { supabase } from '../../db/supabase';
+import { isOrderReceiptAvailable } from '../../utils/orderPayment';
 import PageMeta from '../common/PageMeta';
 
 interface DesktopHomeViewProps {
@@ -48,6 +49,7 @@ export const DesktopHomeView: React.FC<DesktopHomeViewProps> = ({
     isMembershipActive,
     t
   } = usePrintPerfect();
+  const receiptOrders = orders.filter(isOrderReceiptAvailable);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSlide, setActiveSlide] = useState(0);
@@ -129,7 +131,7 @@ export const DesktopHomeView: React.FC<DesktopHomeViewProps> = ({
 
   // 2. Recent Enterprises: ONLY shops where user has completed/placed an order
   // Prioritizes scanned / currently selected shop if connected
-  const orderedShopIds = Array.from(new Set(orders.map(o => o.enterpriseId)));
+  const orderedShopIds = Array.from(new Set(receiptOrders.map(o => o.enterpriseId)));
   const orderedEnterprises = enterprises.filter(e => orderedShopIds.includes(e.id));
   const recentEnterprises = [...orderedEnterprises].sort((a, b) => {
     if (selectedEnterprise?.id === a.id) return -1;
@@ -528,11 +530,11 @@ export const DesktopHomeView: React.FC<DesktopHomeViewProps> = ({
             {t('recentPrintHistory')}
           </h3>
           <span className="text-xs font-semibold text-slate-400">
-            {orders.length} {orders.length === 1 ? 'order' : 'orders'}
+            {receiptOrders.length} {receiptOrders.length === 1 ? 'order' : 'orders'}
           </span>
         </div>
 
-        {orders.length === 0 ? (
+        {receiptOrders.length === 0 ? (
           <div className="py-8 px-4 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-200">
             <FileText className="w-8 h-8 text-slate-300 mx-auto mb-2" />
             <p className="text-xs font-bold text-slate-700">{t('noOrdersYet')}</p>
@@ -549,7 +551,7 @@ export const DesktopHomeView: React.FC<DesktopHomeViewProps> = ({
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {(showAllOrders ? orders : orders.slice(0, 4)).map(order => {
+            {(showAllOrders ? receiptOrders : receiptOrders.slice(0, 4)).map(order => {
               const ent = enterprises.find(e => e.id === order.enterpriseId);
               const shopName = ent?.name || 'Partner Print Shop';
               const isColour = order.config.printType === 'Colour';
@@ -628,14 +630,14 @@ export const DesktopHomeView: React.FC<DesktopHomeViewProps> = ({
             })}
 
             {/* View More / View Less Toggle when more than 4 orders */}
-            {orders.length > 4 && (
+            {receiptOrders.length > 4 && (
               <div className="pt-3 text-center">
                 <button
                   type="button"
                   onClick={() => setShowAllOrders(prev => !prev)}
                   className="px-5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition-all inline-flex items-center gap-1.5 shadow-2xs font-heading"
                 >
-                  <span>{showAllOrders ? 'Show Less (Top 4)' : `View More (${orders.length - 4} More)`}</span>
+                  <span>{showAllOrders ? 'Show Less (Top 4)' : `View More (${receiptOrders.length - 4} More)`}</span>
                 </button>
               </div>
             )}
